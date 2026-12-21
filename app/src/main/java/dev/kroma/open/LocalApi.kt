@@ -39,6 +39,14 @@ object LocalApi {
               val loras: List<Pair<String, Int>>? = null)
     /** One request's picture: [png] (the saved file, with its settings in it) or [err], when [latch] opens */
     class Task {
+        internal var ticket: TavernTicket? = null
+        internal var file: java.io.File? = null
+        internal var options: Kxxy? = null
+        internal var tuning: Advanced.Tuning? = null
+        internal var advanced: Boolean? = null
+        internal var translate: Boolean? = null
+        internal var fixed: String? = null
+        internal var accelerated = false
         @Volatile var png: ByteArray? = null; @Volatile var err: String? = null
         @Volatile var seed = 0L; @Volatile var w = 0; @Volatile var h = 0
         val latch = CountDownLatch(1); val t0 = System.currentTimeMillis()
@@ -47,12 +55,12 @@ object LocalApi {
 
     /** the activity whose screen a request draws with (set on its start, cleared when it goes) */
     @Volatile var act: MainActivity? = null
-    private var server: ServerSocket? = null
+    @Volatile private var server: ServerSocket? = null
     val on get() = server?.isClosed == false
 
     @Synchronized fun start(lan: Boolean, at: Int = PORT): Boolean {
         port = at
-        stop()
+        server?.let { runCatching { it.close() } }; server = null
         return runCatching {
             val s = ServerSocket(); s.reuseAddress = true
             s.bind(InetSocketAddress(if (lan) InetAddress.getByName("0.0.0.0") else InetAddress.getLoopbackAddress(), port))
@@ -64,7 +72,11 @@ object LocalApi {
             Logs.add("local API on ${if (lan) "0.0.0.0" else "127.0.0.1"}:$port"); true
         }.getOrElse { Logs.add("local API could not start: ${it.message}"); false }
     }
-    @Synchronized fun stop() { server?.let { runCatching { it.close() }; Logs.add("local API off") }; server = null }
+    @Synchronized fun stop() {
+        server?.let { runCatching { it.close() }; Logs.add("local API off") }
+        server = null
+        tavern.stop()?.let(::interruptTicket)
+    }
 
     // ------------------------------------------------------------------ HTTP (one request a connection)
 
@@ -110,17 +122,18 @@ object LocalApi {
     }
     private fun err(m: String) = JSONObject().put("error", m).put("detail", m).toString()
 
-    private fun modelName(): String = act?.apiModel?.invoke() ?: "Metheus"
+    private fun modelName(): String = act?.apiModel?.invoke() ?: BuildConfig.APP_NAME
 
     private fun route(method: String, path: String, body: String, out: OutputStream) {
         if (method == "OPTIONS") { out.write(head(204, "text/plain", 0).toByteArray(Charsets.ISO_8859_1)); out.flush(); return }
         val get = method == "GET"
         when {
-            get && path == "/" -> send(out, 200, "Metheus local picture API\n\nGET  /health\nPOST /generate  (Local Dream form, server-sent events)\n" +
+            get && path == "/" -> send(out, 200, "${BuildConfig.APP_NAME} local picture API\n\nGET  /health\nPOST /generate  (Local Dream form, server-sent events)\n" +
                 "GET  /sdapi/v1/options, /sdapi/v1/sd-models, /sdapi/v1/progress\nPOST /sdapi/v1/txt2img  (AUTOMATIC1111 form)\nPOST /sdapi/v1/interrupt\n\n" +
-                "Draws with the model, LoRAs and steps on Metheus's screen.\n", "text/plain")
-            get && path == "/status" -> send(out, 200, JSONObject().put("status", "ok").put("app", "Metheus").put("version", BuildConfig.VERSION_NAME)
-                .put("port", port).put("activity", act != null).put("busy", act?.running == true).put("generating", act?.running == true).toString())
+                "Draws with the model, LoRAs and steps on ${BuildConfig.APP_NAME}'s screen.\n", "text/plain")
+            path.startsWith("/tavern/") -> tavernRoute(method, path, body, out)
+            get && path == "/status" -> send(out, 200, JSONObject().put("status", "ok").put("app", BuildConfig.APP_NAME).put("version", BuildConfig.VERSION_NAME)
+                .put("port", port).put("tavern", 1).put("accelerated", act?.prefs?.getBoolean("tavern_acceleration", false) == true).put("activity", act?.apiGo != null).put("busy", act?.running == true).put("generating", act?.running == true).toString())
             get && path == "/props" -> send(out, 200, (act?.apiProps?.invoke() ?: JSONObject()).toString())
             get && path == "/last.png" -> { val f = act?.lastFile?.takeIf { it.isFile }
                 if (f == null) send(out, 404, err("no picture yet")) else { val b = f.readBytes()
@@ -138,10 +151,94 @@ object LocalApi {
             get && path == "/sdapi/v1/progress" -> send(out, 200, progress().toString())
             !get && (path == "/sdapi/v1/interrupt" || path == "/sdapi/v1/skip") -> { interrupt(); send(out, 200, "{}") }
             !get && path == "/sdapi/v1/txt2img" -> txt2img(body, out)
-            !get && path == "/sdapi/v1/img2img" -> send(out, 501, err("Metheus's local API makes new pictures only (txt2img)"))
+            !get && path == "/sdapi/v1/img2img" -> send(out, 501, err("${BuildConfig.APP_NAME}'s local API makes new pictures only (txt2img)"))
             !get && path == "/generate" -> generateSse(body, out)
             else -> send(out, 404, err("not found: $method $path"))
         }
+    }
+
+    private val tavern = TavernQueue { ticket ->
+        // A manual drawing or export can finish first. Never start two engines.
+        while (!ticket.done && on) {
+            val t = begin(Req(ticket.prompt, 0, 0, null), ticket)
+            if (t.err == BUSY) { Thread.sleep(100); continue }
+            t.latch.await()
+            ticket.finish(t.file, t.err, t.seed, t.w, t.h)
+            break
+        }
+        if (!ticket.done) ticket.progress("cancelled")
+        remember(ticket)
+    }
+
+    private fun interruptTicket(ticket: TavernTicket) {
+        val a = act ?: return
+        a.runOnUiThread {
+            if (a.apiTask?.ticket === ticket && a.running) {
+                a.stopRequested = true; Engine.abort(true)
+            }
+        }
+    }
+    // Persist only file references and terminal states. Never replay an interrupted drawing silently.
+    private val historyLock = Any()
+    private fun remember(ticket: TavernTicket) {
+        val a = act ?: return
+        synchronized(historyLock) {
+            val info = ticket.snapshot()
+            if (info.optString("state") == "done") info.put("file", ticket.file?.name.orEmpty())
+            val db = a.getSharedPreferences("tavern_jobs", 0)
+            val ids = db.getString("ids", "").orEmpty().split(',').filter { it.isNotBlank() && it != ticket.id } + ticket.id
+            val edit = db.edit().putString(ticket.id, info.toString()).putString("ids", ids.takeLast(128).joinToString(","))
+            ids.dropLast(128).forEach { edit.remove(it) }; edit.apply()
+        }
+    }
+    private fun previous(id: String): JSONObject? {
+        val a = act ?: return null
+        val saved = a.getSharedPreferences("tavern_jobs", 0).getString(id, null) ?: return null
+        return JSONObject(saved).apply {
+            if (optString("state") !in TavernTicket.terminal) put("state", "failed").put("error", "interrupted")
+        }
+    }
+    private fun tavernRoute(method: String, path: String, body: String, out: OutputStream) {
+        val pieces = path.removePrefix("/tavern/").split('/')
+        val id = pieces.first()
+        val action = pieces.getOrNull(1) ?: "status"
+        fun fail(code: Int, reason: String) = send(out, code, err(reason))
+        if (!TavernTicket.validId.matches(id)) return fail(400, "invalid job id")
+        val obj = runCatching { JSONObject(body) }.getOrNull()
+        val post = method == "POST"
+        val existing = tavern.find(id)
+        val history = if (existing == null) previous(id) else null
+        if (action == "image" && method == "GET") {
+            val a = act ?: return fail(503, "app unavailable")
+            val name = existing?.file?.name ?: history?.optString("file").orEmpty()
+            if ((existing?.state ?: history?.optString("state")) != "done" || name.isBlank()) return fail(404, "image unavailable")
+            val file = java.io.File(Pictures.dir(a), name)
+            if (!name.contains("_" + id) || !file.isFile) return fail(404, "image expired")
+            file.inputStream().use { input ->
+                out.write(head(200, "image/png", input.channel.size()).toByteArray(Charsets.ISO_8859_1))
+                input.copyTo(out, 65536); out.flush()
+            }; return
+        }
+        if (history != null) { history.remove("file"); return send(out, 200, history.toString()) }
+        val ticket = when {
+            post && action == "submit" -> {
+                val prompt = obj?.optString("prompt")?.trim().orEmpty()
+                if (prompt.isEmpty() || prompt.length > 32768) return fail(400, "invalid prompt")
+                if (!on || act == null) return fail(503, "app unavailable")
+                val job = tavern.submit(id, prompt) ?: return fail(429, "queue full")
+                if (job.prompt != prompt) return fail(409, "different prompt")
+                if (existing == null) remember(job)
+                job
+            }
+            post && action in setOf("cancel", "front", "pause", "resume") -> {
+                val job = tavern.control(id, action) ?: return fail(404, "job not found")
+                if (action == "cancel" && job.cancelled) { interruptTicket(job); remember(job) }; job
+            }
+            method == "GET" && action == "status" || post && action == "wait" -> existing ?: return fail(404, "job not found")
+            else -> return fail(400, "bad request")
+        }
+        val revision = if (action == "wait") obj?.optLong("revision", -1) ?: -1L else -1L
+        send(out, 200, ticket.snapshot(revision).toString())
     }
 
     private fun progress(): JSONObject {
@@ -163,7 +260,11 @@ object LocalApi {
         bm.recycle(); return o
     }
 
-    private fun interrupt() { val a = act ?: return; if (a.running && a.apiTask != null) { a.stopRequested = true; Engine.abort(true) } }
+    private fun interrupt(expected: Task? = act?.apiTask) {
+        val a = act ?: return
+        if (expected == null || expected.ticket != null) return
+        a.runOnUiThread { if (a.running && a.apiTask === expected) { a.stopRequested = true; Engine.abort(true) } }
+    }
 
     private fun parse(body: String): Req? = runCatching { JSONObject(body) }.getOrNull()?.let { o ->
         val p = o.optString("prompt").trim(); if (p.isEmpty()) return null
@@ -179,15 +280,30 @@ object LocalApi {
     }
 
     /** Starts the picture on the screen's thread; the task fails at once when it cannot start (busy, no model, the prompt refused) */
-    private fun begin(r: Req): Task {
-        val a = act ?: return Task().fail("Metheus is not open: open the app (it can stay in the background)")
-        val t = Task()
-        synchronized(this) { if (a.running || a.apiTask != null) return t.fail(BUSY); a.apiTask = t }
-        val ready = CountDownLatch(1); var e: String? = "Metheus's main screen is not open"
-        a.runOnUiThread { e = runCatching { a.apiGo?.invoke(r) ?: return@runCatching null }.getOrElse { it.message ?: it.javaClass.simpleName }
-            .let { if (a.apiGo == null) "Metheus's main screen is not open" else it }; ready.countDown() }
-        if (!ready.await(20, TimeUnit.SECONDS)) e = "Metheus did not answer"
-        e?.let { a.apiTask = null; t.fail(it) }
+    private fun begin(r: Req, ticket: TavernTicket? = null): Task {
+        val a = act ?: return Task().fail("Open the app before drawing")
+        val t = Task().also { it.ticket = ticket }
+        val ready = CountDownLatch(1)
+        val claimed = java.util.concurrent.atomic.AtomicBoolean(false)
+        // Reserve the engine and launch in the same UI turn. A timed-out start cannot run later.
+        a.runOnUiThread {
+            if (!claimed.compareAndSet(false, true)) return@runOnUiThread
+            try {
+                val go = a.apiGo
+                when {
+                    ticket?.done == true || !on -> t.fail("stopped")
+                    act !== a || go == null -> t.fail("Open the main screen")
+                    a.running || a.exporting || a.apiTask != null -> t.fail(BUSY)
+                    else -> {
+                        a.apiTask = t
+                        val error = runCatching { go(r) }.getOrElse { it.message ?: it.javaClass.simpleName }
+                        if (error != null) { if (a.apiTask === t) a.apiTask = null; t.fail(error) }
+                    }
+                }
+            } finally { ready.countDown() }
+        }
+        if (!ready.await(20, TimeUnit.SECONDS) && claimed.compareAndSet(false, true)) return t.fail("App did not respond")
+        ready.await()
         return t
     }
 
@@ -211,7 +327,7 @@ object LocalApi {
             val a = act ?: break; val i = a.stepNow
             // the asker gone (the write fails): the picture is stopped, as Local Dream does
             if (i != last) { last = i; if (runCatching { a.stepsNow.let { n -> val s = (i + 1).coerceAtLeast(0)
-                event("progress", JSONObject().put("step", s).put("total_steps", n).put("percent", if (n > 0) s * 100 / n else 0)) } }.isFailure) { interrupt(); t.latch.await(); return } }
+                event("progress", JSONObject().put("step", s).put("total_steps", n).put("percent", if (n > 0) s * 100 / n else 0)) } }.isFailure) { interrupt(t); t.latch.await(); return } }
         }
         val raw = t.png?.let { rgb(it) }
         if (raw == null) event("error", JSONObject().put("message", t.err ?: "no picture"))

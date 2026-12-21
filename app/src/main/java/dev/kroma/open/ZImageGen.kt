@@ -114,11 +114,14 @@ class ZImageGen(private val dir: File, val w: Int = 1024, val h: Int = 1024, pri
     fun generate(hidden: FloatArray, T: Int, seed: Long, steps: Int, stop: () -> Boolean, onPreview: (FloatArray) -> Unit, onStep: (Int, Int) -> Unit): FloatArray {
         // the text: RMSNorm, then 2560 -> 3840, padded to 32 rows with the pad token
         val tc = (T + 31) / 32 * 32
-        val nw = vec("cap_embedder.0.weight"); val xn = FloatArray(T * 2560)
-        for (r in 0 until T) { var q = 0.0; for (c in 0 until 2560) { val v = hidden[r * 2560 + c]; q += v * v }
-            val k = (1.0 / Math.sqrt(q / 2560 + 1e-5)).toFloat(); for (c in 0 until 2560) xn[r * 2560 + c] = hidden[r * 2560 + c] * k * nw[c] }
-        val cap = FloatArray(tc * D); System.arraycopy(lin("cap_embedder.1", xn, T), 0, cap, 0, T * D)
-        val padT = vec("cap_pad_token"); for (r in T until tc) System.arraycopy(padT, 0, cap, r * D, D)
+        fun embed(): FloatArray {
+            val nw = vec("cap_embedder.0.weight"); val xn = FloatArray(T * 2560)
+            for (r in 0 until T) { var q = 0.0; for (c in 0 until 2560) { val v = hidden[r * 2560 + c]; q += v * v }
+                val k = (1.0 / Math.sqrt(q / 2560 + 1e-5)).toFloat(); for (c in 0 until 2560) xn[r * 2560 + c] = hidden[r * 2560 + c] * k * nw[c] }
+            val cap = FloatArray(tc * D); System.arraycopy(lin("cap_embedder.1", xn, T), 0, cap, 0, T * D)
+            val padT = vec("cap_pad_token"); for (r in T until tc) System.arraycopy(padT, 0, cap, r * D, D)
+            return cap
+        }
         // the rows each range runs on, padded for the engine and masked past the real ones (832 x 1216: 3952 picture rows, 4096 run)
         val Lc = MossGen.rows(tc); val L = MossGen.rows(tc + N); val Ln = MossGen.rows(N)
         eng = Engine.openK2(dir, maxOf(L, Lc, Ln), log = log, set = loraSet) ?: error(Engine.loraError ?: "the engine could not open $dir")
@@ -127,13 +130,20 @@ class ZImageGen(private val dir: File, val w: Int = 1024, val h: Int = 1024, pri
         val capPos = List(tc) { intArrayOf(it + 1, 0, 0) }; val imgPos = List(N) { intArrayOf(tc + 1, it / GW, it % GW) }
         val (cosC, sinC) = rope(capPos, Lc); val (cosI, sinI) = rope(imgPos, Ln); val (cosF, sinF) = rope(capPos + imgPos, L)
         // the context refiner, once
+        val refineStart = GenStats.now()
         var t0 = System.currentTimeMillis()
-        run { val s = seqB.asFloatBuffer(); s.put(cap); while (s.position() < Lc * D) s.put(0f); s.rewind()
-            eng!!.stepRange(s, null, cosC.asFloatBuffer(), sinC.asFloatBuffer(), 0, 2, Lc, tc, Lc); s.get(cap, 0, tc * D) }
+        val cap = Resident.vector("zimage-refine") {
+            val rows = embed()
+            val s = seqB.asFloatBuffer(); s.put(rows); while (s.position() < Lc * D) s.put(0f); s.rewind()
+            eng!!.stepRange(s, null, cosC.asFloatBuffer(), sinC.asFloatBuffer(), 0, 2, Lc, tc, Lc)
+            s.get(rows, 0, tc * D); rows
+        }
+        GenStats.record("refiner", refineStart)
         log("  context refiner: $T tokens ($tc rows) · ${System.currentTimeMillis() - t0} ms")
         val sig = sigmas(steps); val rng = java.util.Random(seed)
         val lat = FloatArray(C * LH * LW) { rng.nextGaussian().toFloat() }; var x0 = lat
         val prof = Engine.OpProf()
+        val samplingStart = GenStats.now()
         for (i in 0 until steps) {
             if (stop()) break
             t0 = System.currentTimeMillis()
@@ -175,9 +185,10 @@ class ZImageGen(private val dir: File, val w: Int = 1024, val h: Int = 1024, pri
             if (i + 1 < steps) onPreview(den)
             log("  step ${i + 1}: ${(System.currentTimeMillis() - t0) / 1000.0}s, blocks ${tEng / 1000.0}s" + (if (bad > 0) " · NaN/inf $bad" else "") + Logs.stats(lat))
         }
+        GenStats.record("dit", samplingStart)
         prof.line()?.let(log)
         return x0
     }
 
-    override fun close() { eng?.close(); eng = null; bufs.forEach { Engine.freeDirect(it) }; bufs.clear(); aux.close() }
+    override fun close() { Resident.park(eng); eng = null; bufs.forEach { Engine.freeDirect(it) }; bufs.clear(); aux.close() }
 }

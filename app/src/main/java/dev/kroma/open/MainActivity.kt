@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     /** debug builds only: the screens on a phone that cannot run the models (to look at the layout and the wording), as an 8 Gen 2 */
     internal val uiPreview by lazy { BuildConfig.DEBUG && Chip.detect() == null && prefs.getBoolean("ui_preview", false) }
     val chip by lazy { Chip.detect() ?: Chip.GEN2.takeIf { uiPreview } }
+    internal var exporting = false
     @Volatile internal var running = false
     @Volatile internal var trSource: String? = null; @Volatile internal var trText: String? = null   // this run's prompt as written and as PLaMo translated it (Translator)
     @Volatile internal var stopRequested = false
@@ -59,11 +60,14 @@ class MainActivity : Activity() {
     @Volatile internal var stepNow = -1
     // the local picture API (LocalApi): the request being drawn, and the screen's side of starting one (set in main())
     @Volatile internal var apiTask: LocalApi.Task? = null
-    internal var apiGo: ((LocalApi.Req) -> String?)? = null
+    @Volatile internal var apiGo: ((LocalApi.Req) -> String?)? = null
     @Volatile internal var apiModel: (() -> String)? = null
     @Volatile internal var apiProps: (() -> org.json.JSONObject)? = null
-    @Volatile internal var runLoras: List<Pair<String, Int>>? = null   // the LoRAs of the picture being made (a request's may not be the screen's)
+    @Volatile internal var runJob: Job? = null   // settings captured when the prompt was submitted
     @Volatile internal var stepsNow = 0
+    private val tokenCounter = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val countRevision = java.util.concurrent.atomic.AtomicLong()
+    private var countTokenizer: QwenTok? = null
     internal var lastBitmap: Bitmap? = null
     internal var lastFile: File? = null                 // the picture on screen, as a PNG in the app's cache: what Share sends
     internal var catPick: (() -> Unit)? = null           // the result's category dropdown follows the picture on screen
@@ -198,7 +202,7 @@ class MainActivity : Activity() {
     internal fun imgFit() = prefs.getBoolean("img_fit", false)
     internal var resultRows: List<View> = emptyList()   // the picture's category, Save / Share, x2 / start from it (buttons() hides them with no picture)
     internal var negEt: EditText? = null                // the extended mode's negative prompt box (shows the current model's negative)
-    internal var loraModel = "krea"                     // the model the main screen shows, which is whose LoRAs are listed
+    @Volatile internal var loraModel = "krea"                     // the model the main screen shows, which is whose LoRAs are listed
     /** rebuilds the extended settings in place (set by the drawer): a model change must not leave the last model's sampler shown */
     internal var extRefill: (() -> Unit)? = null
     internal lateinit var memTv: TextView               // free memory, shown for the model whose speed depends on it
@@ -215,6 +219,8 @@ class MainActivity : Activity() {
     internal lateinit var img: ImageView
     internal lateinit var goBtn: Button
     internal var extraBtns = listOf<Button>()
+    internal var refreshKxxy: (() -> Unit)? = null
+    internal var upscaleNote = ""
     internal var trashBtn: View? = null                 // the foot bar's delete: the picture on screen
     /** What the system back gesture does on the current screen (null = leave the app). */
     internal var onBack: (() -> Unit)? = null
@@ -244,6 +250,10 @@ class MainActivity : Activity() {
         // debug builds only: a files/no_filter marker turns the prompt and picture checks off
         Safety.off = BuildConfig.DEBUG && File(filesDir, "no_filter").exists()
         Advanced.init(this); Advanced.defaultsOf = { Custom.defaults(models.root, it) }
+        if (prefs.contains("kxxy_turbo") || prefs.contains("kxxy_monitor")) prefs.edit().remove("kxxy_turbo").remove("kxxy_monitor").apply()
+        if (prefs.getBoolean("api_on", false) && !prefs.getBoolean(Kxxy.ENABLED, false)) {
+            prefs.edit().putBoolean(Kxxy.ENABLED, true).putBoolean(Kxxy.FIXED, false).apply()
+        }
         LocalApi.act = this; if (prefs.getBoolean("api_on", false)) ApiService.start(this)
         // the pictures waiting (Pictures): kept ones come back on every start, temporary ones only on a recreate (the light/dark
         // switch), which is this session. The list under the picture and the ones not saved yet are read back, the newest on screen
@@ -459,16 +469,19 @@ class MainActivity : Activity() {
         val cfg = runCatching { File(models.bundle, "krea.txt").readText().trim().split(" ").filter { it.isNotEmpty() }.map { it.toInt() } }.getOrNull()
         val suffix = runCatching { org.json.JSONObject(File(models.root, "krea/template.json").readText()).getJSONArray("suffix").length() }.getOrDefault(5)
         fun limitFor(w: Int, h: Int) = if (cfg == null) 123 else KreaGen.textRows(cfg[2], (cfg[0] / 16) * (cfg[1] / 16), w, h) - suffix
-        val counter = java.util.concurrent.Executors.newSingleThreadExecutor()
-        var tok: QwenTok? = null
+        countRevision.incrementAndGet()
         // what goes to the model: the fixed prompt (when the model is a picture model) and the typed text together, as withFixed joins them
         fun sent(): String { val f = if (loraModel == "yue") "" else fixedEt.text.toString().trim(); val t = promptEt.text.toString()
             return when { f.isEmpty() -> t; t.trim().isEmpty() -> f; else -> "$f, $t" } }
-        fun count() { val text = sent()
-            counter.execute {
-                val t = tok ?: runCatching { QwenTok(File(models.root, "tok")) }.getOrNull()?.also { tok = it } ?: return@execute
+        fun count() {
+            if (tokenCounter.isShutdown) return
+            val text = sent(); val revision = countRevision.incrementAndGet()
+            tokenCounter.execute {
+                if (revision != countRevision.get()) return@execute
+                val t = runCatching { countTokenizer ?: QwenTok(File(models.root, "tok")).also { countTokenizer = it } }.getOrNull() ?: return@execute
+                if (revision != countRevision.get()) return@execute
                 val n = t.encode(text).size
-                runOnUiThread { if (sent() == text) {
+                runOnUiThread { if (revision == countRevision.get() && sent() == text) {
                     lenTv.text = if (n <= limit) tr(R.string.length, n, limit)
                                  else tr(R.string.length_too_long_the_end, n, limit)
                     lenTv.setTextColor(if (n <= limit) MUTED else ACCENT) } }
@@ -674,6 +687,7 @@ class MainActivity : Activity() {
             val v = c.ifEmpty { versionOf(m) }; modelBtn.text = if (v.isEmpty()) familyOf(m) else familyOf(m) + "  ·  " + v }
         // a model picked: on the button, or named by a local API request (LocalApi)
         fun pickModel(i: Int, custom: String) {
+                if (modelId != installed[i].id || custom != Advanced.custom(modelId)) Resident.release()
                 modelIdx = i; modelId = installed[i].id
                 // outside the extended mode only the INT8 copy is a choice: picking the built-in one leaves an extended-mode fine-tune chosen
                 val i8 = { n: String -> Custom.list(models.root, modelId).any { it.name == n && it.i8copy } }
@@ -765,23 +779,23 @@ class MainActivity : Activity() {
             val (w, h) = curSize(model.id, ratioAt())
             if (model.id == "anima" && !AnimaGen.accepts(File(models.root, "anima_bundle"), w, h)) { status(tr(R.string.ratio_not_available, model.name)); return@primary }
             val seed0 = seedEt.text.toString().toLongOrNull()
-            generate(List(count) { Job(prompt, steps(), seed0?.plus(it), w, h, model.id, loraList(model.id)) })
+            generate(List(count) { Job(prompt, steps(), seed0?.plus(it), w, h, model.id, loraList(model.id), fixedPrompt(model.id)) })
         }
         // a picture asked for over the local API (LocalApi): the model, LoRAs and steps on this screen, the request's prompt, size
         // (fitted to the model as the size sliders are) and seed; null when it started, else why not
-        apiModel = { installed.getOrNull(modelAt().coerceIn(0, (installed.size - 1).coerceAtLeast(0)))?.name ?: "Metheus" }
+        apiModel = { installed.getOrNull(modelAt().coerceIn(0, (installed.size - 1).coerceAtLeast(0)))?.name ?: BuildConfig.APP_NAME }
         apiProps = { val m = installed.getOrNull(modelAt().coerceIn(0, (installed.size - 1).coerceAtLeast(0)))
             org.json.JSONObject().put("model", m?.id ?: "").put("steps", steps()).also { o ->
                 m?.let { runCatching { curSize(it.id, ratioAt()) }.getOrNull() }?.let { (w, h) -> o.put("width", w).put("height", h) } } }
         apiGo = go@{ r ->
-            if (running) return@go "busy: another generation is running"
+            if (running || exporting) return@go "busy: another generation is running"
             if (noModels || installed.isEmpty()) return@go "no model on this phone yet"
             if (r.model.isNotEmpty()) { val i = installed.indexOfFirst { it.id == r.model }
                 if (i < 0) return@go "model not on this phone: ${r.model}"
                 if (i != modelIdx) { Logs.add("local API: model ${r.model}"); pickModel(i, Advanced.custom(r.model)) } }
             val model = installed[modelAt().coerceIn(0, installed.size - 1)]
             if (model.id !in setOf("krea", "anima", "moss", "klein", "klein9", "zimage", "sdxl") || !usable(model))
-                return@go "the model on Metheus's screen (${model.name}) does not draw pictures: choose a picture model there"
+                return@go "the model on ${BuildConfig.APP_NAME}'s screen (${model.name}) does not draw pictures: choose a picture model there"
             val apiPrompt = withFixed(model.id, r.prompt)
             Safety.refuse(apiPrompt, model.id)?.let { Logs.add("API prompt refused by the filter"); return@go it }
             val (w, h) = when {
@@ -793,7 +807,14 @@ class MainActivity : Activity() {
             val n = if (r.steps > 0) r.steps.coerceIn(MIN_STEPS, stepsSb.max + MIN_STEPS) else steps()
             val loras = r.loras?.also { l -> l.firstOrNull { !File(loraRoot(model.id), it.first).isDirectory }?.let { return@go "LoRA not found for ${model.id}: ${it.first}" } }
                 ?: loraList(model.id)
-            generate(listOf(Job(apiPrompt, n, r.seed, w, h, model.id, loras)))
+            val task = apiTask ?: return@go "task expired"
+            val seed = if (task.ticket != null) seedEt.text.toString().toLongOrNull() else r.seed
+            if (task.ticket != null) {
+                task.options = kxxy(); task.tuning = Advanced.tuning(model.id); task.advanced = Advanced.on
+                task.translate = prefs.getBoolean("auto_translate", true); task.fixed = fixedPrompt(model.id)
+                task.accelerated = prefs.getBoolean("tavern_acceleration", false)
+            }
+            generate(listOf(Job(apiPrompt, n, seed, w, h, model.id, loras.toList(), task.fixed ?: fixedPrompt(model.id))))
             if (!running) "could not start" else null
         }
         // held: "save as", a file anywhere the user picks
@@ -866,6 +887,20 @@ class MainActivity : Activity() {
         val ratioLine = line(note(tr(R.string.aspect_ratio)), sizeTv)
         val share = button(tr(R.string.share)) { shareLast() }
         val up = button(tr(R.string.upscale_2)) { upscale() }
+        val hasUpscaler = models.has("upscale", chip!!)
+        val fixed = button(tr(R.string.kxxy_fixed)) {
+            prefs.edit().putBoolean(Kxxy.FIXED, !kxxy().fixed).apply()
+            refreshKxxy?.invoke()
+        }
+        refreshKxxy = {
+            val options = kxxy()
+            fixed.visibility = if (options.enabled && hasUpscaler) View.VISIBLE else View.GONE
+            fixed.isSelected = options.fixed
+            fixed.stateDescription = tr(if (options.fixed) R.string.kxxy_on else R.string.kxxy_off)
+            fixed.background = ripple(round(if (options.fixed) Color.rgb(255, 174, 48) else FIELD))
+            fixed.setTextColor(enabledInk(if (options.fixed) Color.BLACK else INK))
+        }
+        refreshKxxy?.invoke()
         // the picture on screen as the next run's start image (img2img) or, for Klein, its reference: no trip through the gallery picker
         val reuse = button(tr(R.string.use_as_start)) {
             val f = lastFile ?: return@button
@@ -873,8 +908,9 @@ class MainActivity : Activity() {
                 loraLabel(); status(if (editMode()) tr(R.string.this_picture_is_the_reference_now)
                                 else tr(R.string.this_picture_is_the_start_image)) }
         }
-        extraBtns = listOf(saveBtn, share, up, reuse); extraBtns.forEach { it.isEnabled = false }
-        val saveRow = row(saveBtn, share); val upRow = row(up, reuse)
+        listOf(up, fixed, reuse).forEach { it.setPadding(px(5), px(8), px(5), px(8)); it.fitOneLine(15f) }
+        extraBtns = listOf(saveBtn, share, up, fixed, reuse); extraBtns.forEach { it.isEnabled = false }
+        val saveRow = row(saveBtn, share); val upRow = row(up, fixed, reuse)
         // the picture's category for the album (none until one is picked), and the album itself
         AlbumIndex.load(this)
         val cs = cats()
@@ -902,7 +938,7 @@ class MainActivity : Activity() {
             if (!on) buttons() }     // back from the song's screen: the picture's rows only when there is a picture
         audioMode?.invoke(modelId == "yue")
         pendingSeed?.let { seedEt.setText(it.toString()); pendingSeed = null; seedLook() }
-        if (!models.has("upscale", chip!!)) up.visibility = View.GONE
+        if (!hasUpscaler) up.visibility = View.GONE
         statusTv.setTextColor(MUTED); lastBitmap?.let { img.setImageBitmap(it) }; refresh()
         // the foot bar: the progress as a thin line over it, then delete (the picture on screen) and Generate
         // the status (a run's or a download's progress, up to two lines) with the temperatures at its right, and a download's
@@ -937,7 +973,7 @@ class MainActivity : Activity() {
         nextKind = "main"; show(column(*listOfNotNull(
             line(LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                     addView(ImageView(this@MainActivity).apply { setImageDrawable(packageManager.getApplicationIcon(packageName)) }, LinearLayout.LayoutParams(px(34), px(34)).apply { marginEnd = px(10) })
-                    val title = text("Metheus", 24f, true); addView(title)
+                    val title = text(tr(R.string.app_name), 21f, true); addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                     // the advanced mode's badge beside the name, as long as the mode is on: its plate stands on the name's baseline
                     // (the row centres its children, which left the badge floating above the letters)
                     if (Advanced.on) Advanced.Badge(this@MainActivity).let { b ->
@@ -1003,15 +1039,22 @@ class MainActivity : Activity() {
     internal fun slimGo() = goBtn.apply { minHeight = px(40); minimumHeight = px(40); textSize = 14f; setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }
 
     internal val ticker = android.os.Handler(android.os.Looper.getMainLooper())
-    // the temperatures every 0.25 s while a picture is made; between runs, while the app is on screen, them and the free memory every 2 s
+    // the temperatures once a second while a picture is made; between runs, while the app is on screen, them and the free memory every 2 s
     // (both stayed at the run's last value, and the memory at what it was when the screen was built)
     @Volatile private var onScreen = false
     private var idleAt = 0L
-    override fun onResume() { super.onResume(); onScreen = true }
-    override fun onPause() { super.onPause(); onScreen = false }
-    override fun onDestroy() { songs.onChange = null; songs.release(); if (LocalApi.act === this) LocalApi.act = null; super.onDestroy() }
+    override fun onResume() { super.onResume(); onScreen = true; ticker.removeCallbacks(tick); ticker.post(tick) }
+    override fun onPause() { super.onPause(); onScreen = false; ticker.removeCallbacks(tick) }
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // UI_HIDDEN (20) is a normal switch to another app.
+        if (level in 10..19 || level >= 40) Resident.release()
+    }
+    override fun onLowMemory() { super.onLowMemory(); Resident.release() }
+    override fun onDestroy() { if (isFinishing) Resident.release(); ticker.removeCallbacks(tick); tokenCounter.shutdownNow(); songs.onChange = null; songs.release(); if (LocalApi.act === this) LocalApi.act = null; super.onDestroy() }
     internal val tick = object : Runnable {
         override fun run() {
+            if (!onScreen) return
             val heatOn = Advanced.on && Advanced.showHeat && this@MainActivity::tempTv.isInitialized
             if (heatOn) heatLine(running)
             if (running && this@MainActivity::bar.isInitialized) {
@@ -1021,7 +1064,7 @@ class MainActivity : Activity() {
                 if (heatOn) tempTv.text = heat()
                 showMemory()
             }
-            ticker.postDelayed(this, 250)
+            ticker.postDelayed(this, if (running) 1000 else 2000)
         }
     }
     /** Extended mode: the NPU's temperature (the hottest nspss thermal zone, where the phone has them readable) and the battery's. */
@@ -1053,7 +1096,7 @@ class MainActivity : Activity() {
 
     /** One picture to make. seed null = a random one. */
     data class Job(val prompt: String, val steps: Int, val seed: Long?, val w: Int, val h: Int, val model: String = "krea",
-                   val loras: List<Pair<String, Int>> = emptyList())
+                   val loras: List<Pair<String, Int>> = emptyList(), val fixed: String = "")
 
     internal var loraRefill: (() -> Unit)? = null
     internal var dlRow: android.widget.LinearLayout? = null

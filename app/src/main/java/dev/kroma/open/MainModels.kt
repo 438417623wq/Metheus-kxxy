@@ -98,7 +98,7 @@ internal fun MainActivity.modelSettings() {
         AlertDialog.Builder(this).setItems(all.map { "${it.name}  ·  ${ModelKind.family(it.kind)}" }.toTypedArray()) { _, i ->
             val m = all[i]
             AlertDialog.Builder(this).setTitle(tr(R.string.delete_from_this_phone, m.name))
-                .setPositiveButton(tr(R.string.delete)) { _, _ -> if (Advanced.custom(m.kind) == m.name) Advanced.setCustom(m.kind, ""); m.dir.deleteRecursively(); Logs.add("model deleted"); dlg?.dismiss(); route() }
+                .setPositiveButton(tr(R.string.delete)) { _, _ -> Resident.release(); if (Advanced.custom(m.kind) == m.name) Advanced.setCustom(m.kind, ""); m.dir.deleteRecursively(); Logs.add("model deleted"); dlg?.dismiss(); route() }
                 .setNegativeButton(tr(R.string.cancel), null).show()
         }.show() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = px(10) })
     box.setPadding(px(22), px(18), px(22), px(4))

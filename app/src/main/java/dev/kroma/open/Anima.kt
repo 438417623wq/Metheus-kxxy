@@ -42,6 +42,7 @@ class AnimaGen(
 
     // One AnimaGen can draw several pictures in a row ([generate] again, then [close]): the encoded prompt is kept when the text is the same (5-13 s).
     private var heldPrompt: String? = null; private var heldCtx: FloatArray? = null
+    private var encodedTokenCount: Int? = null
     fun close() {}
 
     init { require(gh * gw <= maxTokens()) { "${W}x$H is over the largest size here" } }
@@ -75,7 +76,7 @@ class AnimaGen(
 
     /** Prompt -> context [512 * 1024], zero-padded. */
     private fun encode(prompt: String, qtok: QwenTok): FloatArray {
-        status(tr(R.string.preparing))
+        status(tr(if (Resident.managesText) R.string.resident_encoding else R.string.preparing))
         var q = qtok.encode(prompt); if (q.isEmpty()) q = longArrayOf(PAD)
         var t5 = T5Tok(File(adir, "tok")).encode(prompt); if (t5.isEmpty()) t5 = longArrayOf(1L)
         // the encoder on the DSP (the converted encoder's folder), or its ONNX on the CPU where only that is there
@@ -109,15 +110,25 @@ class AnimaGen(
     fun generate(prompt: String, qtok: QwenTok, steps: Int, seed: Long,
                  onPreview: ((FloatArray) -> Unit)? = null, onUnit: ((Int, Int, Int) -> Unit)? = null,
                  tune: Advanced.Tuning = Advanced.DEFAULT, init: FloatArray? = null, from: Int = 0, mask: FloatArray? = null, onStep: (Int, Long) -> Unit): FloatArray {
+        lastX0 = null; doneSteps = 0
         val tEnc = System.currentTimeMillis()
         // the text beside the modulations and the blocks' opening: none of them needs another
         // with guidance, every step also runs the model on the negative prompt (twice the time)
+        val encodeStart = GenStats.now()
+        val managed = Resident.managesText
         val textJob = java.util.concurrent.FutureTask {
-            val c = heldCtx?.takeIf { prompt == heldPrompt } ?: encodeCached(prompt, qtok).also { heldCtx = it; heldPrompt = prompt }
-            val n = if (tune.usesCfg) encodeCached(tune.negative, qtok) else null
+            fun context(text: String, field: String) = if (managed) Resident.vector(field) { encode(text, qtok) }
+                else encodeCached(text, qtok)
+            val c = heldCtx?.takeIf { !managed && prompt == heldPrompt } ?: context(prompt, "anima").also {
+                heldCtx = it; heldPrompt = prompt; encodedTokenCount = qtok.encode(prompt).size.coerceAtLeast(1)
+            }
+            val n = if (tune.usesCfg) context(tune.negative, "anima-negative") else null
             log("  text · ${(System.currentTimeMillis() - tEnc) / 1000}s")
-            c to n
-        }.also { Thread(it, "text").start() }
+            Triple(c, n, GenStats.now())
+        }.also {
+            // The resident handle and prompt cache are owned by the generation worker.
+            if (managed) it.run() else Thread(it, "text").start()
+        }
         if (tune !== Advanced.DEFAULT) log("  advanced: $tune")
         val ropeFile = File(bundle, "rope_${W}x$H.bin")
         val rope = if (ropeFile.exists() && NB == bundleNB) ByteBuffer.wrap(ropeFile.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().let { b -> FloatArray(b.remaining()).also { b.get(it) } }
@@ -163,7 +174,8 @@ class AnimaGen(
 
         val eng = (if (Adaln.present(adDir)) Engine.open(engDir, Adaln(adDir).blocks, NB, CTX, lora?.takeIf { File(it, "tag.txt").exists() }, log, loraSet) else null)
             ?: error(Engine.loraError ?: "the engine could not open ${engDir.name}")
-        val (ctx, negCtx) = try { textJob.get() } catch (e: java.util.concurrent.ExecutionException) { eng.close(); throw e.cause ?: e }
+        val (ctx, negCtx, encodeEnd) = try { textJob.get() } catch (e: java.util.concurrent.ExecutionException) { Resident.park(eng); throw e.cause ?: e }
+        GenStats.record("encode", encodeStart, encodedTokenCount, encodeEnd)
         var tExec = 0L
         // the modulations of every step, computed beside the blocks' opening
         var mods: List<Map<String, FloatArray>>? = null
@@ -213,6 +225,7 @@ class AnimaGen(
             fun keepOut(s: Float) { if (n0 != null) { val hw = mask!!.size; for (j in 0 until LAT) { val m = mask[j % hw]; if (m <= 0f || m < s) x[j] = s * n0[j] + (1 - s) * init!![j] } } }
             val sampler = FlowSampler(tune.sampler, sig, i0, ::noise, tune.shift)
             val prof = Engine.OpProf()
+            val samplingStart = GenStats.now()
             for (i in i0 until nSteps) {
                 if (stop()) break
                 val t0 = System.currentTimeMillis(); val e0 = tExec
@@ -228,10 +241,11 @@ class AnimaGen(
                 if (i + 1 < steps) onPreview?.invoke(den)
                 onStep(i + 1, System.currentTimeMillis() - t0)
             }
+            GenStats.record("dit", samplingStart)
             prof.line()?.let(log)
             keepOut(0f)
             return x
-        } finally { eng.close() }
+        } finally { Resident.park(eng) }
     }
 
     companion object {

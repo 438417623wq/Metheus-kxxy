@@ -447,19 +447,36 @@ private fun MainActivity.openAlbumPicture(list: List<Pic>, start: Int, album: Di
     // the bars' labels on one line, smaller when long (Russian wrapped them and a two-line button was cut off by the baseline alignment)
     val shareBtn = button(tr(R.string.share)) { sharePics(listOf(list[at].uri)) }
     val delBtn = button(tr(R.string.delete)) { dlg.dismiss(); askDelete(listOf(list[at].uri)) }; val closeBtn = button(tr(R.string.close)) { dlg.dismiss() }
-    listOf(use, shareBtn, delBtn, closeBtn).forEach { it.setPadding(px(8), px(6), px(8), px(6)); it.fitOneLine(15f) }
-    val bar1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false; setPadding(px(10), px(6), px(10), px(4))
-        listOf(use, shareBtn, star).forEachIndexed { i, v ->
-            addView(v, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, if (i == 0) 1.6f else if (i == 2) 0.6f else 1f).apply { if (i > 0) marginStart = px(8) }) } }
-    val bar2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false; setPadding(px(10), px(8), px(10), px(12))
-        listOf(catDd, delBtn, closeBtn).forEachIndexed { i, v ->
-            addView(v, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, if (i == 0) 1.6f else 1f).apply { if (i > 0) marginStart = px(8) }) } }
-    dlg.setContentView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); fitsSystemWindows = true
-        addView(FrameLayout(this@openAlbumPicture).apply { addView(zoom) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        addView(info); addView(bar1); addView(bar2) })
-    zoom.onTap = { info.visibility = if (info.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+    val details = if (showPictureDetails()) DetailViewer(this, zoom) else null
+    if (details != null) {
+        dlg.setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); fitsSystemWindows = true
+            addView(details, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(detailRow(details.copy, use, star))
+            addView(detailRow(shareBtn, catDd, delBtn))
+            addView(detailRow(closeBtn))
+        })
+    } else {
+        listOf(use, shareBtn, delBtn, closeBtn).forEach { it.setPadding(px(8), px(6), px(8), px(6)); it.fitOneLine(15f) }
+        val bar1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false; setPadding(px(10), px(6), px(10), px(4))
+            listOf(use, shareBtn, star).forEachIndexed { i, v ->
+                addView(v, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, if (i == 0) 1.6f else if (i == 2) 0.6f else 1f).apply { if (i > 0) marginStart = px(8) }) } }
+        val bar2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false; setPadding(px(10), px(8), px(10), px(12))
+            listOf(catDd, delBtn, closeBtn).forEachIndexed { i, v ->
+                addView(v, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, if (i == 0) 1.6f else 1f).apply { if (i > 0) marginStart = px(8) }) } }
+        dlg.setContentView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); fitsSystemWindows = true
+            addView(FrameLayout(this@openAlbumPicture).apply { addView(zoom) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(info); addView(bar1); addView(bar2) })
+        zoom.onTap = { info.visibility = if (info.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+    }
     load = { i ->
-        at = i; meta = null; use.visibility = View.GONE; info.text = "${i + 1} / ${list.size}"
+        at = i; meta = null; use.visibility = View.GONE
+        val position = "${i + 1} / ${list.size}"
+        if (details != null) {
+            zoom.clear()
+            details.bind(null, null, position)
+            shareBtn.isEnabled = false; delBtn.isEnabled = false
+        } else info.text = position
         starLook(); catSet(cs.indexOf(AlbumIndex.cat(name())).coerceAtLeast(0))
         val uri = list[i].uri
         Thread {
@@ -470,7 +487,12 @@ private fun MainActivity.openAlbumPicture(list: List<Pic>, start: Int, album: Di
             val m = metaOf(uri)
             // a later swipe may have moved on while this one was decoding: only the picture still wanted is shown
             runOnUiThread { if (!dlg.isShowing || at != i) return@runOnUiThread
-                b?.let { zoom.show(it) }; meta = m; info.text = "${i + 1} / ${list.size}\n" + pictureInfo(m); use.visibility = if (m != null && !running) View.VISIBLE else View.GONE }
+                b?.let { zoom.show(it) }; meta = m
+                if (details != null) {
+                    details.bind(b, m, position)
+                    shareBtn.isEnabled = b != null; delBtn.isEnabled = b != null
+                } else info.text = "$position\n" + pictureInfo(m)
+                use.visibility = if (m != null && !running) View.VISIBLE else View.GONE }
         }.start()
     }
     dlg.show(); load(start)

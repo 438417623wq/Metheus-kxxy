@@ -13,6 +13,12 @@ object PngMeta {
 
     /** [png] with the iTXt chunk inserted right after IHDR (bytes 8..32). */
     fun withText(png: ByteArray, text: String, key: String = KEY): ByteArray {
+        return ByteArrayOutputStream(png.size + text.length + 40).apply {
+            write(png, 0, 33); chunk(this, text, key); write(png, 33, png.size - 33)
+        }.toByteArray()
+    }
+
+    private fun chunk(out: java.io.OutputStream, text: String, key: String) {
         val body = ByteArrayOutputStream().apply {
             write(key.toByteArray(Charsets.ISO_8859_1)); write(0)
             write(0); write(0)          // not compressed, method 0
@@ -21,11 +27,25 @@ object PngMeta {
         }.toByteArray()
         val type = "iTXt".toByteArray(Charsets.ISO_8859_1)
         val crc = CRC32().apply { update(type); update(body) }.value
-        val out = ByteArrayOutputStream(png.size + body.size + 12)
-        out.write(png, 0, 33)
         out.write(int(body.size)); out.write(type); out.write(body); out.write(int(crc.toInt()))
-        out.write(png, 33, png.size - 33)
-        return out.toByteArray()
+    }
+
+    /** Bitmap.compress may split the 33-byte PNG header across arbitrary writes. */
+    internal fun stream(out: java.io.OutputStream, meta: String, parameters: String?) = object : java.io.OutputStream() {
+        private var header = 33
+        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            val n = minOf(header, len)
+            if (n > 0) {
+                out.write(b, off, n); header -= n
+                if (header == 0) {
+                    if (parameters != null) chunk(out, parameters, "parameters")
+                    chunk(out, meta, KEY)
+                }
+            }
+            if (len > n) out.write(b, off + n, len - n)
+        }
+        override fun flush() = out.flush()
     }
 
 
@@ -47,7 +67,7 @@ object PngMeta {
         j.optString("model").takeIf { it.isNotEmpty() }?.let { kv += "Model: " + it.replace(",", "") }
         j.optString("finetune").takeIf { it.isNotEmpty() }?.let { kv += "Fine-tune: " + it.replace(",", "") }
         if (j.has("denoise")) kv += "Denoising strength: ${j.getDouble("denoise")}"
-        kv += "Version: Metheus $version"
+        kv += "Version: ${BuildConfig.APP_NAME} $version"
         prompt + loras + (j.optString("negative").takeIf { it.isNotEmpty() }?.let { "\nNegative prompt: $it" } ?: "") + "\n" + kv.joinToString(", ")
     }.getOrNull()
     // the app's sampler names (Advanced.SAMPLERS) as A1111 / ComfyUI write them

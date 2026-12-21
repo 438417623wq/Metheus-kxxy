@@ -58,6 +58,7 @@ class KreaGen(
     /** After generate(): the last step's denoised estimate, and how many steps completed. */
     var lastX0: FloatArray? = null; private set
     var doneSteps = 0; private set
+    var usedScheduler = ""; private set
 
     private fun cpuOpts(threads: Int = 6) = OrtSession.SessionOptions().apply {
         setIntraOpNumThreads(threads); setMemoryPatternOptimization(false)
@@ -95,7 +96,7 @@ class KreaGen(
         val cut = body.copyOf(minOf(body.size, cap))
         // the encoder on the DSP (the converted encoder's folder)
         val dsp = Engine.openKte(File(kdir, "kte")) ?: error("the text encoder could not open krea/kte")
-        status(tr(dev.kroma.open.R.string.preparing))
+        status(tr(if (Resident.enabled) dev.kroma.open.R.string.resident_encoding else dev.kroma.open.R.string.preparing))
         val ids: IntArray; val all: FloatArray
         if (vis == null) { ids = pre + cut + suf; all = dsp.use { it.encode(File(kdir, "embed.f16"), ids) } }
         else {
@@ -198,8 +199,18 @@ class KreaGen(
         val tEnc = System.currentTimeMillis()
         val edit = refs.isNotEmpty()
         val vis = if (edit) { status(tr(dev.kroma.open.R.string.preparing)); KreaEdit.vision(root, refs, log) } else null
-        val (cond, S) = encodeCond(prompt, qtok, vis)
-        val txt = fuse(cond, S)
+        val encodeStart = GenStats.now()
+        fun condition(text: String): Features {
+            val (cond, n) = encodeCond(text, qtok, vis)
+            return Features(fuse(cond, n), n)
+        }
+        // Reference images are part of the condition and must never share a text-only entry.
+        val (txt, S) = if (edit) condition(prompt) else Resident.features("krea") { condition(prompt) }
+        fun negative() = if (!edit && tune != null && tune.usesCfg)
+            Resident.features("krea-negative") { condition(tune.negative) }.let { it.data to it.tokens } else null
+        // When a previous drawing handle is idle, encode both prompts before borrowing it.
+        val earlyNegative = if (Resident.managesText) negative() else null
+        GenStats.record("encode", encodeStart, S)
         log("  text $S tokens · ${(System.currentTimeMillis() - tEnc) / 1000}s")
         // an edit: the text rows sized to the text (32 a block), the references' latents after the picture's rows, all rows
         // rounded as the engine wants them ([MossGen.rows]); the picture's own rows end at split, an even row
@@ -213,6 +224,7 @@ class KreaGen(
         // schedule (extended mode) has them computed for its sigmas from tpath.bf16
         val own = (tune == null || tune.scheduler == "krea") && File(kdir, "sigmas_$steps.json").isFile && File(kdir, "tvec_$steps.bin").isFile && File(kdir, "t_$steps.bin").isFile
         val sched = if (tune == null || tune.scheduler == "krea") "simple" else tune.scheduler
+        usedScheduler = if (own) "krea" else sched
         val sig = if (own) org.json.JSONArray(File(kdir, "sigmas_$steps.json").readText()).let { a -> DoubleArray(a.length()) { a.getDouble(it) } }
                   else Sched.forSampler(tune?.sampler ?: "euler", steps, tune?.shift ?: 3.0, sched)
         val st = sig.size - 1                                             // the steps that run (the "beta" schedule can drop one)
@@ -299,7 +311,7 @@ class KreaGen(
             val sampler = if (plain) null else FlowSampler(tune!!.sampler, sig, i0, { FloatArray(LAT) { rng.nextGaussian().toFloat() } }, tune.shift)
             // an edit runs without guidance for now (the negative would need the pictures too)
             if (edit && tune != null && tune.usesCfg) log("  edit: guidance left out")
-            val neg = if (!edit && tune != null && tune.usesCfg) encodeCond(tune.negative, qtok).let { (c, n) -> fuse(c, n) to n } else null
+            val neg = if (Resident.managesText) earlyNegative else negative()
             val prof = Engine.OpProf()
             /** the engine's velocity for this step's patches with another text (the negative prompt) */
             fun velocityWith(p: FloatArray, tx: FloatArray, sx: Int, i: Int): FloatArray {
@@ -316,6 +328,7 @@ class KreaGen(
                 return OnnxTensor.createTensor(env, iv, longArrayOf(1, NI.toLong(), D.toLong())).use { xi ->
                     t(tAll.copyOfRange(i * D, (i + 1) * D), 1, 1, D.toLong()).use { ti -> last.run(mapOf("x" to xi, "t" to ti)).use { r -> floats(r[0]) } } }
             }
+            val samplingStart = GenStats.now()
             stepLoop@ for (i in i0 until st) {
                 if (stop()) break
                 val t0 = System.currentTimeMillis()
@@ -385,8 +398,9 @@ class KreaGen(
                 doneSteps = i + 1
                 onStep(i + 1, System.currentTimeMillis() - t0)
             }
+            GenStats.record("dit", samplingStart)
             prof.line()?.let(log)
-        } finally { first.close(); last.close(); keng.close() }
+        } finally { first.close(); last.close(); Resident.park(keng) }
         if (doneSteps == st) keepOut(0f)
         return x
     }

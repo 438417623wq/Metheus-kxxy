@@ -46,7 +46,7 @@ import dev.kroma.open.MainActivity.Companion.modelName
 internal fun MainActivity.language() {
     fun pick(code: String) { Lang.set(this, code); Logs.add("language ${code.ifEmpty { "system" }}"); route() }
     show(column(
-        text("Metheus", 26f, true),
+        text(tr(R.string.app_name), 26f, true),
         note("Language · 언어 · 语言 · 語言 · 言語 · Язык · Idioma · Sprache · Langue"),
         button("English") { pick("en") },
         button("한국어") { pick("ko") },
@@ -67,7 +67,7 @@ internal fun MainActivity.gate() {
     }.apply { isEnabled = false }
     agree.setOnCheckedChangeListener { _, c -> go.isEnabled = c }
     show(column(
-        text("Metheus", 26f, true),
+        text(tr(R.string.app_name), 26f, true),
         note(tr(R.string.krea_2_turbo_unquantized_fp16)),
         card(text(tr(R.string.before_you_start), 17f, true),
         // the terms are shown in English in every language (nobody here can vouch for a legal translation), and say so
@@ -123,7 +123,7 @@ internal fun MainActivity.notices() {
 }
 
 internal fun MainActivity.unsupported() = show(column(*listOfNotNull(
-    text("Metheus", 26f, true),
+    text(tr(R.string.app_name), 26f, true),
     text(tr(R.string.this_phone_s_chip_is, Build.SOC_MODEL)),
     // the cut-down v73 chips: why, and that the log is what can change it (it carries the NPU's VTCM and its HMX self-test)
     Chip.cut()?.let { n -> note(tr(R.string.s_has_a_hexagon_npu_but).format(n)) },
@@ -134,6 +134,7 @@ internal fun MainActivity.unsupported() = show(column(*listOfNotNull(
 
 // ---------------------------------------------------------------- model download
 internal fun MainActivity.setup() {
+    Resident.release()
     val c = chip!!
     val info = note("")
     val wifi = check(tr(R.string.download_on_wi_fi_only), prefs.getBoolean("wifi_only", true)).apply {

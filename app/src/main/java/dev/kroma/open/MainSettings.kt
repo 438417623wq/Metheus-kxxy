@@ -62,7 +62,7 @@ internal fun MainActivity.storageCard(): View {
     fun size(f: File): Long = if (f.isFile) f.length() else (f.listFiles() ?: emptyArray()).sumOf { size(it) }
     fun gbs(b: Long) = if (b >= (1L shl 30)) "%.1f GB".format(b / 1073741824.0) else "${b shr 20} MB"
     fun ask(title: String, b: Long, what: () -> Unit) { AlertDialog.Builder(this).setTitle(tr(R.string.delete_from_this_phone, title))
-        .setMessage(gbs(b)).setPositiveButton(tr(R.string.delete)) { _, _ -> what() }.setNegativeButton(tr(R.string.cancel), null).show() }
+        .setMessage(gbs(b)).setPositiveButton(tr(R.string.delete)) { _, _ -> Resident.release(); what() }.setNegativeButton(tr(R.string.cancel), null).show() }
     lateinit var fill: () -> Unit
     fun row(label: String, b: Long, onTap: () -> Unit) = TextView(this).apply {
         text = "$label\n${gbs(b)}"; textSize = 14f; setPadding(px(14), px(11), px(14), px(11)); setTextColor(INK); background = ripple(round(FIELD, 12), 12)
@@ -198,7 +198,7 @@ internal fun MainActivity.settings() {
         maxRow.visibility = if (on) View.VISIBLE else View.GONE; Logs.add("keep pictures $on"); on }
     // how many: a slider 10..200 with the number beside it, which can be typed. Older pictures are deleted when it goes down, so the
     // count is taken when the slider is let go or the typing is done (Done, leaving the box, closing Settings), not on every step
-    fun applyMax(n: Int) { val v = n.coerceIn(Pictures.MIN, Pictures.MAX); if (v == Pictures.max(this)) return
+    fun applyMax(n: Int) { if (running) return; val v = n.coerceIn(Pictures.MIN, Pictures.MAX); if (v == Pictures.max(this)) return
         prefs.edit().putInt("pic_max", v).apply(); Pictures.trim(this); reloadPictures(); runCatching { img.setImageBitmap(lastBitmap) }; buttons(); Logs.add("keep newest $v") }
     lateinit var maxEt: EditText
     val maxSb = SeekBar(this).apply { max = Pictures.MAX - Pictures.MIN; progress = Pictures.max(this@settings).coerceIn(Pictures.MIN, Pictures.MAX) - Pictures.MIN
@@ -228,15 +228,8 @@ internal fun MainActivity.settings() {
     // the local picture API (LocalApi, ApiService): off by default. Other apps on this phone (SillyTavern) ask for pictures at
     // 127.0.0.1:8081; "the network too" opens it to every device on the same Wi-Fi, so turning that on asks first
     lateinit var lan: Toggle; lateinit var portRow: View
-    val api = toggle(tr(R.string.opt_local_api), prefs.getBoolean("api_on", false)) { on ->
-        prefs.edit().putBoolean("api_on", on).apply(); Logs.add("local API $on")
-        if (on) ApiService.start(this) else ApiService.stop(this)
-        lan.view.visibility = if (on) View.VISIBLE else View.GONE; portRow.visibility = lan.view.visibility; on }
-    fun apiText() { api.view.text = android.text.SpannableStringBuilder(tr(R.string.opt_local_api)).apply {
-        val at = length; append("\n").append(tr(R.string.opt_local_api_hint).format(LocalApi.portOf(prefs)))
-        setSpan(android.text.style.RelativeSizeSpan(0.8f), at, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        setSpan(android.text.style.ForegroundColorSpan(MUTED), at, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-    } }
+    val apiHint = note("", 12f)
+    fun apiText() { apiHint.text = tr(R.string.tavern_hint, LocalApi.portOf(prefs)) }
     apiText()
     // the port: 8081 unless another app (Local Dream) holds it. Taken on Done, leaving the box or closing Settings; the API restarts on it
     lateinit var portEt: EditText
@@ -257,7 +250,54 @@ internal fun MainActivity.settings() {
         else { AlertDialog.Builder(this).setMessage(tr(R.string.local_api_lan_warn))
                 .setPositiveButton(tr(R.string.opt_local_api_lan)) { _, _ -> set(true); lan.set(true) }.setNegativeButton(tr(R.string.cancel), null).show(); false }
     }
-    lan.view.visibility = if (prefs.getBoolean("api_on", false)) View.VISIBLE else View.GONE
+    var apiFolded = prefs.getBoolean("tavern_folded", false)
+    val apiTitle = text("", 15f, true).apply {
+        gravity = Gravity.CENTER_VERTICAL; setPadding(px(14), 0, 0, 0)
+        background = ripple(round(FIELD, 14)); isFocusable = true
+    }
+    val online = note("", 12f)
+    val updateServer = object : Runnable {
+        override fun run() {
+            if (dlg?.isShowing != true) return
+            online.text = if (LocalApi.on) tr(R.string.tavern_online, LocalApi.port) else tr(R.string.tavern_offline)
+            apiHint.postDelayed(this, 1500)
+        }
+    }
+    val boost = toggle(tr(R.string.tavern_acceleration), prefs.getBoolean("tavern_acceleration", false)) { on ->
+        prefs.edit().putBoolean("tavern_acceleration", on).apply(); on
+    }.view.apply {
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        thumbTintList = android.content.res.ColorStateList(states, intArrayOf(Color.rgb(255,174,48), Look.switchOff))
+        trackTintList = android.content.res.ColorStateList(states, intArrayOf(0x80ffae30.toInt(), Look.trackOff))
+    }
+    val details = stack(4, 8, arrayOf(online, boost, note(tr(R.string.tavern_acceleration_hint), 12f), portRow, lan.view, apiHint))
+    fun updateTavern(on: Boolean) {
+        apiHint.removeCallbacks(updateServer)
+        apiTitle.text = (if (!on) "" else if (apiFolded) "▸  " else "▾  ") + tr(R.string.tavern_title)
+        apiTitle.isEnabled = on
+        apiTitle.stateDescription = tr(if (!on) R.string.kxxy_off else if (apiFolded) R.string.kxxy_collapsed else R.string.kxxy_expanded)
+        portRow.visibility = View.VISIBLE
+        details.visibility = if (on && !apiFolded) View.VISIBLE else View.GONE
+        if (on && !apiFolded) apiHint.post(updateServer)
+    }
+    fun enableTavern(on: Boolean) {
+        prefs.edit().putBoolean("api_on", on).apply()
+        if (on) ApiService.start(this) else ApiService.stop(this)
+        updateTavern(on)
+    }
+    val api = toggle("", prefs.getBoolean("api_on", false)) { on -> enableTavern(on); on }
+    api.view.contentDescription = tr(R.string.tavern_title)
+    val stopTavern: () -> Unit = { if (api.view.isChecked) { api.set(false); enableTavern(false) } }
+    apiTitle.setOnClickListener {
+        apiFolded = !apiFolded; prefs.edit().putBoolean("tavern_folded", apiFolded).apply(); updateTavern(true)
+    }
+    val apiHeader = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL; background = round(FIELD, 14)
+        addView(apiTitle, LinearLayout.LayoutParams(0, px(50), 1f)); addView(api.view)
+    }
+    val tavern = stack(0, 0, arrayOf(apiHeader, details))
+    updateTavern(api.view.isChecked)
+
     // language: the phone's, or one picked here. The screen is rebuilt at once; not while something is running.
     // (no "system" chip: the first screen always picks one, and a phone language the app lacks fell back to English anyway)
     val langs = listOf("en", "ko", "zh", "zh-TW", "ja", "ru", "es", "pt-BR", "de", "fr")
@@ -288,7 +328,7 @@ internal fun MainActivity.settings() {
     // in groups: the look and the mode (extended mode was at the foot, under everything it changes) and the models; how a picture is
     // made; then where pictures go, the kept pictures' count last (it belongs to the switch above it); then the notices and the log
     // the switches together, then the two screens they lead to side by side (a lone Models button among the switches looked lost)
-    val box = column(*listOfNotNull(note(tr(R.string.language)), langRow, light.view, adv.view,
+    val box = column(*listOfNotNull(note(tr(R.string.language)), langRow, light.view, adv.view, kxxySettings(tavern, stopTavern),
         autoTr.view, adult.view.takeIf { BuildConfig.ADULT_OPTION }, batt.view,
         auto.view, picKeep.view, maxRow,
         LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL
@@ -297,17 +337,65 @@ internal fun MainActivity.settings() {
                 addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) marginStart = px(10) }) } },
         note(tr(R.string.when_something_is_wrong)), diag.view,
         button(tr(R.string.send_the_log)) { bugReport() },
-        // other apps asking for pictures (LocalApi): rarely touched, so at the foot under the log rather than among the switches
-        api.view, lan.view, portRow).toTypedArray())
+    ).toTypedArray())
     // the app's version small and grey beside the title, to quote in a report (on the same baseline as "Settings")
     val title = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL
         addView(text(tr(R.string.settings), 20f, true))
-        addView(note("Metheus ${BuildConfig.VERSION_NAME}", 12f).apply { setPadding((8 * resources.displayMetrics.density).toInt(), 0, 0, 0) }) }
+        addView(note("${tr(R.string.app_name)} ${BuildConfig.VERSION_NAME}", 12f).apply { setPadding((8 * resources.displayMetrics.density).toInt(), 0, 0, 0) }) }
     dlg = AlertDialog.Builder(this).setView(ScrollView(this).apply { addView(column(title, box).apply { setBackgroundColor(BG) }) }).setPositiveButton("OK", null)
-        .setOnDismissListener { if (Pictures.kept(this)) commitMax(); commitPort() }.show()
+        .setOnDismissListener { apiHint.removeCallbacks(updateServer); if (Pictures.kept(this)) commitMax(); commitPort() }.show()
     // the system's grey strip under the buttons in the app's own colour
     dlg?.window?.setBackgroundDrawable(round(BG, 20))
     dlg?.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(ACCENT)
+}
+
+/** Keep custom controls together and update the result row without rebuilding the prompt editor. */
+internal fun MainActivity.kxxySettings(tavern: View, stopTavern: () -> Unit): View {
+    val options = kxxy()
+    val available = chip?.let { models.has("upscale", it) } == true
+    val fixed = toggle(tr(R.string.kxxy_fixed), options.fixed && available) { on ->
+        prefs.edit().putBoolean(Kxxy.FIXED, on).apply()
+        refreshKxxy?.invoke()
+        on
+    }.view
+    val original = toggle(tr(R.string.kxxy_keep), options.keepOriginal) { on ->
+        prefs.edit().putBoolean(Kxxy.KEEP_ORIGINAL, on).apply()
+        on
+    }.view
+    fixed.isEnabled = available
+    original.isEnabled = available
+    val hint = note(tr(if (available) R.string.kxxy_hint else R.string.kxxy_missing), 12f)
+    val details = toggle(tr(R.string.kxxy_details), prefs.getBoolean(Kxxy.DETAILS, false)) { on ->
+        prefs.edit().putBoolean(Kxxy.DETAILS, on).apply()
+        on
+    }.view
+    val panel = card(fixed, original, hint, details, note(tr(R.string.kxxy_details_hint), 12f), residentSettings(), tavern)
+    val title = text("", 15f, true).apply {
+        gravity = Gravity.CENTER_VERTICAL; setPadding(px(16), 0, px(6), 0)
+        background = ripple(round(FIELD, 14)); isFocusable = true
+    }
+    var folded = prefs.getBoolean(Kxxy.FOLDED, false)
+    fun render(enabled: Boolean) {
+        panel.visibility = if (enabled && !folded) View.VISIBLE else View.GONE
+        title.text = (if (!enabled) "" else if (folded) "▸  " else "▾  ") + tr(R.string.kxxy_title)
+        title.isEnabled = enabled
+        title.stateDescription = tr(if (!enabled) R.string.kxxy_off else if (folded) R.string.kxxy_collapsed else R.string.kxxy_expanded)
+    }
+    title.setOnClickListener {
+        folded = !folded; prefs.edit().putBoolean(Kxxy.FOLDED, folded).apply(); render(true)
+    }
+    val master = toggle("", options.enabled) { on ->
+        prefs.edit().putBoolean(Kxxy.ENABLED, on).apply()
+        if (!on) { Resident.release(); stopTavern() }
+        render(on); refreshKxxy?.invoke()
+        on
+    }.view.apply { contentDescription = tr(R.string.kxxy_title) }
+    val header = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL; background = round(FIELD, 14)
+        addView(title, LinearLayout.LayoutParams(0, px(50), 1f)); addView(master)
+    }
+    render(options.enabled)
+    return stack(0, 0, arrayOf(header, panel))
 }
 
 /**
@@ -499,7 +587,7 @@ internal fun MainActivity.bugReport() {
     val f = Logs.report(this, models.root)
     val uri = FileProvider.getUriForFile(this, "$packageName.share", f)
     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri)
-        .putExtra(Intent.EXTRA_SUBJECT, "Metheus log").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), tr(R.string.send_the_log)))
+        .putExtra(Intent.EXTRA_SUBJECT, "${tr(R.string.app_name)} log").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), tr(R.string.send_the_log)))
 }
 
 /** a sampler's name on screen */
@@ -536,7 +624,7 @@ internal fun MainActivity.applyPictureMeta(text: String) {
     // the sampling where the extended settings are on (they are what it is read from there)
     if (Advanced.on && m in setOf("klein", "klein9") && o.optString("finetune").let { f -> f.isNotEmpty() && Custom.list(models.root, m).any { it.name == f } }) Advanced.setCustom(m, o.optString("finetune"))
     if (Advanced.on && m in setOf("anima", "krea", "moss", "klein", "klein9", "sdxl")) { val was = Advanced.kind; Advanced.kind = m
-        try { o.optString("sampler").takeIf { it.isNotEmpty() }?.let { Advanced.sampler = it }; o.optString("scheduler").takeIf { it.isNotEmpty() }?.let { Advanced.scheduler = it }
+        try { pictureSampler(o).takeIf { it.isNotEmpty() }?.let { Advanced.sampler = it }; o.optString("scheduler").takeIf { it.isNotEmpty() }?.let { Advanced.scheduler = it }
               if (o.has("cfg")) Advanced.cfg = o.optDouble("cfg").toFloat(); if (o.has("shift")) Advanced.shift = o.optDouble("shift").toFloat()
               if (o.has("negative")) Advanced.negative = o.optString("negative") } finally { Advanced.kind = was } }
     if (o.has("seed")) { pendingSeed = o.optLong("seed"); got.add("seed ${o.optLong("seed")}") }

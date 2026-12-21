@@ -178,7 +178,7 @@ class MossGen(private val dir: File, private val log: (String) -> Unit = {}) : A
      *  it takes that time off the first step */
     @Synchronized fun open(l: Int) {
         if (eng != null && engRows == l) return
-        eng?.close(); eng = Engine.openK2(dir, l, log = log, set = loraSet) ?: error(Engine.loraError ?: "the engine could not open $dir"); engRows = l
+        Resident.park(eng); eng = null; eng = Engine.openK2(dir, l, log = log, set = loraSet) ?: error(Engine.loraError ?: "the engine could not open $dir"); engRows = l
         ropeFor = ""; bufs.forEach { Engine.freeDirect(it) }; bufs.clear(); seqB = buf(l.toLong() * D * 4); cosBB = buf(l.toLong() * 64 * 4); sinBB = buf(l.toLong() * 64 * 4); tvB = buf(6L * D * 4)
     }
     /** a LoRA set (LoraSet's file) the engine runs as it goes: the turbo's pair, and the user's own after it */
@@ -226,7 +226,10 @@ class MossGen(private val dir: File, private val log: (String) -> Unit = {}) : A
                      cfg: Float, stop: () -> Boolean = { false }, onPreview: (FloatArray) -> Unit = {}, onStep: (Int, Int) -> Unit = { _, _ -> }): FloatArray {
         val n = gh * gw; val useCfg = cfg > 1.0001f && negHidden != null
         var t0 = System.currentTimeMillis()
-        val txt = refine(hidden, t, gh, gw); val ntxt = if (useCfg) refine(negHidden!!, negT, gh, gw) else null
+        val refineStart = GenStats.now()
+        val txt = Resident.vector("moss-refine") { refine(hidden, t, gh, gw) }
+        val ntxt = if (useCfg) Resident.vector("moss-negative-refine") { refine(negHidden!!, negT, gh, gw) } else null
+        GenStats.record("refiner", refineStart)
         log("  text refiner · ${(System.currentTimeMillis() - t0) / 1000.0}s")
         val l = rows(n + maxOf(t, if (useCfg) negT else 0))
         val rng = java.util.Random(seed)
@@ -235,6 +238,7 @@ class MossGen(private val dir: File, private val log: (String) -> Unit = {}) : A
         val fs = FlowSampler(sampler, sig, 0, { FloatArray(C * n) { rng.nextGaussian().toFloat() } }, 5.0)
         val prof = Engine.OpProf()
         var x0 = x
+        val samplingStart = GenStats.now()
         for (i in 0 until sig.size - 1) {
             if (stop()) break
             t0 = System.currentTimeMillis()
@@ -249,11 +253,12 @@ class MossGen(private val dir: File, private val log: (String) -> Unit = {}) : A
             // whether the engine ran on the INT8-only path (8s chips, or forced), as Anima's log says it
             if (i == 0) Engine.nofp16Info()?.let { log("  $it (dit)") }
         }
+        GenStats.record("dit", samplingStart)
         prof.line()?.let(log)
         return x0
     }
 
-    override fun close() { eng?.close(); eng = null; bufs.forEach { Engine.freeDirect(it) }; bufs.clear(); aux.close() }
+    override fun close() { Resident.park(eng); eng = null; bufs.forEach { Engine.freeDirect(it) }; bufs.clear(); aux.close() }
 }
 
 /**
@@ -263,6 +268,7 @@ class MossGen(private val dir: File, private val log: (String) -> Unit = {}) : A
 object MossText {
     private var tokDir: File? = null; private var tok: QwenTok? = null; private var loading: Thread? = null
     private var lastKey = ""; private var last: FloatArray? = null
+    @Synchronized fun clear() { lastKey = ""; last = null }
     /** starts reading the tokenizer in the background (the model was just chosen) */
     @Synchronized fun warm(dir: File) {
         if (tokDir == dir && (tok != null || loading != null) || !File(dir, "qwen_vocab.txt").isFile) return
@@ -277,11 +283,11 @@ object MossText {
     /** the encoder's output for [ids] (the same ids and folder as last time: the kept one) */
     fun hidden(qteDir: File, ids: IntArray, log: (String) -> Unit = {}): Pair<FloatArray, Int> {
         val key = qteDir.absolutePath + ":" + ids.joinToString(",")
-        synchronized(this) { if (key == lastKey) last?.let { log("  text encoder: the same prompt, kept"); return it to ids.size } }
+        if (!Resident.managesText) synchronized(this) { if (key == lastKey) last?.let { log("  text encoder: the same prompt, kept"); return it to ids.size } }
         val t0 = System.currentTimeMillis()
         val h = (Engine.openQte(qteDir) ?: error("the text encoder could not open $qteDir")).use { it.encode(ids) }
         log("  text encoder: ${ids.size} tokens · ${(System.currentTimeMillis() - t0) / 1000.0}s")
-        synchronized(this) { lastKey = key; last = h }
+        if (!Resident.managesText) synchronized(this) { lastKey = key; last = h }
         return h to ids.size
     }
 }

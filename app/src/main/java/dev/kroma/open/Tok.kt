@@ -20,7 +20,8 @@ class QwenTok(dir: File) {
         File(dir, "qwen_merges.txt").bufferedReader().useLines { ls -> ls.forEachIndexed { i, m -> ranks[m] = i } }
     }
 
-    fun encode(text: String): LongArray {
+    @Synchronized fun encode(text: String): LongArray {
+        if (cache.size > 8192) cache.clear()
         val out = ArrayList<Long>()
         val m = SPLIT.matcher(Normalizer.normalize(text, Normalizer.Form.NFC))
         while (m.find()) {

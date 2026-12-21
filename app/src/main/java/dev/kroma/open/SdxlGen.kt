@@ -47,6 +47,13 @@ class SdxlGen(private val root: File, private val log: (String) -> Unit, custom:
      *  C = 77 k rounded up to 32 (96 for one), the rest zero (masked by the engine). When the two texts have a different number of chunks the
      *  shorter one's repeat (the same keys again leave the attention as it was, as ComfyUI's repeat to a common length). Pooled: the first chunk's. */
     fun encode(prompt: String, negative: String, h: Int, w: Int = W, stop: () -> Boolean = { false }): Pair<FloatArray, FloatArray> {
+        val encodeStart = GenStats.now()
+        val features = Resident.features("sdxl") { encodeClips(prompt, negative, h, w, stop) }
+        GenStats.record("encode", encodeStart, features.tokens)
+        return features.data to requireNotNull(features.extra)
+    }
+
+    private fun encodeClips(prompt: String, negative: String, h: Int, w: Int, stop: () -> Boolean): Features {
         val tok = ClipTok(File(b, "tok")); val y = FloatArray(2 * 2816); val se = sizeEmbed(h, w)
         val texts = listOf(prompt, negative); val cl = texts.map { tok.chunks77(it, ClipTok.END) }; val cg = texts.map { tok.chunks77(it, 0) }
         val k = cl.maxOf { it.size }; val C = (77 * k + 31) / 32 * 32; val ctx = FloatArray(2 * C * 2048)
@@ -68,8 +75,9 @@ class SdxlGen(private val root: File, private val log: (String) -> Unit, custom:
                     if (q == 0) { val pb = (r[1] as OnnxTensor).floatBuffer; for (j in 0 until 1280) y[c * 2816 + j] = pb.get(j); System.arraycopy(se, 0, y, c * 2816 + 1280, 1536) } } }
             }
         }
+        val tokens = cl.first().sumOf { ids -> ids.drop(1).takeWhile { it != ClipTok.END.toLong() }.size }
         log("  text clip L+G ${(System.currentTimeMillis() - t0) / 1000.0}s" + if (k > 1) " · $k chunks of 75 tokens" else "")
-        return ctx to y
+        return Features(ctx, tokens, y)
     }
 
     private var xlErr = 0

@@ -131,7 +131,8 @@ class KleinGen(private val dir: File, private val log: (String) -> Unit = {}) : 
         val guided = cfg > 1.0001f && negCtx != null; val Sm = if (guided) maxOf(S, negS) else S
         val N = gh * gw; val NR = refs.sumOf { it.rh * it.rw }; val N32 = (N + NR + 31) / 32 * 32; val S32 = (Sm + 31) / 32 * 32
         val L = MossGen.rows(S32 + N32); val T = L - N32                  // what the rows' rule adds goes to the text's padding
-        val txt = lin("context_embedder", ctx, S); val ntxt = if (guided) lin("context_embedder", negCtx!!, negS) else null
+        val txt = Resident.vector("klein-refine") { lin("context_embedder", ctx, S) }
+        val ntxt = if (guided) Resident.vector("klein-refine-negative") { lin("context_embedder", negCtx!!, negS) } else null
         eng = Engine.openK2(dir, L, log = log, set = loraSet) ?: error(Engine.loraError ?: "the engine could not open $dir")
         val nb = blocks
         val seqB = buf(L.toLong() * D * 4); val cosB = buf(L.toLong() * 64 * 4); val sinB = buf(L.toLong() * 64 * 4); val tvB = buf(15L * D * 4)
@@ -154,6 +155,7 @@ class KleinGen(private val dir: File, private val log: (String) -> Unit = {}) : 
         // img2img: the flow's noising of the start picture to the step it starts from
         if (init != null) { val sf = sig[from].toFloat(); for (j in x.indices) x[j] = sf * x[j] + (1 - sf) * init[j] }
         val prof = Engine.OpProf()
+        val samplingStart = GenStats.now()
         for (i in (if (init != null) from else 0) until steps) {
             if (stop()) break
             val t0 = System.currentTimeMillis()
@@ -190,9 +192,10 @@ class KleinGen(private val dir: File, private val log: (String) -> Unit = {}) : 
             if (i + 1 < steps) onPreview(den)
             log("  step ${i + 1}: ${(System.currentTimeMillis() - t0) / 1000.0}s, blocks ${tEng / 1000.0}s" + if (guided) " (cfg $cfg, 2 passes)" else "")
         }
+        GenStats.record("dit", samplingStart)
         prof.line()?.let(log)
         return x0
     }
 
-    override fun close() { eng?.close(); eng = null; bufs.forEach { Engine.freeDirect(it) }; bufs.clear(); aux.close() }
+    override fun close() { Resident.park(eng); eng = null; bufs.forEach { Engine.freeDirect(it) }; bufs.clear(); aux.close() }
 }

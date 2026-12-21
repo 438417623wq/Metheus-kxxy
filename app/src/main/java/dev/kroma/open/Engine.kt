@@ -12,7 +12,7 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
     fun step(patches: FloatArray, ctx: FloatArray, cos: FloatArray, sin: FloatArray, kvalid: Int, mods: FloatArray, fmod: FloatArray, res: FloatArray) {
         val e = nStep(h, patches, ctx, cos, sin, kvalid, mods, fmod, res)
         if (e == -99) throw InterruptedException("stopped after a block")
-        if (e != 0) error("engine step failed: ${Engine.why(e)}")
+        if (e != 0) Resident.failure("engine step failed: ${Engine.why(e)}")
     }
     override fun close() { if (h != 0L) { nClose(h); h = 0L } }
     /** blocks finished in the step running now */
@@ -58,6 +58,7 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
         private val WAITS = intArrayOf(2, 4, 8, 15, 20)
         internal fun dspRetry(what: String, open: () -> Long): Long {
             var h = open(); var i = 0
+            if (h == 0L && what == "text encoder" && Resident.makeRoom()) h = open()
             while (h == 0L && i < WAITS.size) {
                 if (i == 0) { Logs.add("  $what: the DSP did not open"); Logs.ownLog() }
                 if (onWait?.invoke(WAITS[i]) == false) break
@@ -70,7 +71,10 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
         /** the engine can be tried here with these files (the DSP may still refuse when it opens) */
         fun usable(dir: File) = loaded && arch(Chip.detect()) != null && File(dir, "embed.f16").exists()
         /** null when the engine cannot run here (no library, an unknown chip, no files, or the DSP refused) */
-        fun open(dir: File, blocks: Int, tokens: Int, ctxLen: Int, lora: File? = null, log: (String) -> Unit = {}, set: File? = null): Engine? {
+        fun open(dir: File, blocks: Int, tokens: Int, ctxLen: Int, lora: File? = null, log: (String) -> Unit = {}, set: File? = null): Engine? =
+            Resident.open("anima", dir, tokens, blocks, ctxLen, set) { openAnima(dir, blocks, tokens, ctxLen, lora, log, set) } as Engine?
+
+        private fun openAnima(dir: File, blocks: Int, tokens: Int, ctxLen: Int, lora: File?, log: (String) -> Unit, set: File?): Engine? {
             // the per-block diagnosis (Advanced.diagLog): the engine looks for this empty marker file of the app's own each step
             runCatching { File(dir, "kdebug").let { if (Advanced.diagLog) it.createNewFile() else if (it.length() == 0L) it.delete() } }
             val a = arch(Chip.detect()) ?: return null
@@ -195,7 +199,10 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
         @JvmStatic private external fun nK2Progress(h: Long): Int
 
         /** Krea 2's 28 blocks on the DSP (kconv's files in [dir]), for a sequence of [tokens] rows; null when it cannot run here */
-        fun openK2(dir: File, tokens: Int, lora: File? = null, strength: Float = 1f, log: (String) -> Unit = {}, set: File? = null): K2? {
+        fun openK2(dir: File, tokens: Int, lora: File? = null, strength: Float = 1f, log: (String) -> Unit = {}, set: File? = null): K2? =
+            Resident.open("k2", dir, tokens, 0, 0, set) { newK2(dir, tokens, lora, strength, log, set) } as K2?
+
+        private fun newK2(dir: File, tokens: Int, lora: File?, strength: Float, log: (String) -> Unit, set: File?): K2? {
             val a = arch(Chip.detect()) ?: return null
             if (!loaded || !File(dir, "weights_b0.f16").exists() || !File(dir, "params_b0.f32").exists()) return null
             val nb = generateSequence(0) { it + 1 }.takeWhile { File(dir, "weights_b$it.f16").exists() }.count()
@@ -211,7 +218,7 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
                 // the engine's scratch per row (kengine.c nS: 6144*4 + 1536*2 + 16384) and its output rows (L x D fp16), as nK2Open counts them
                 else -> (tokens.toLong() * (6144 * 4 + 1536 * 2 + 16384 + 6144) * 2) shr 20
             }
-            val dspRoom = if (blockMb <= 0) 0 else ((3300 - scrMb - 2 * blockMb) / blockMb).toInt().coerceAtLeast(0)
+            val dspRoom = if (blockMb <= 0) 0 else ((Resident.drawingBudgetMb() - scrMb - 2 * blockMb) / blockMb).toInt().coerceAtLeast(0)
             val nres = if (blockMb <= 0) 0 else minOf(((availMb - 3500) / blockMb).toInt(), dspRoom).coerceIn(0, nb)
             log("  engine: $nres of $nb blocks kept in memory (${availMb}MB available)")
             // a LoRA baked into a copy of the 28 blocks (23GB): only with room for it, else the picture is made without the LoRA.
@@ -284,7 +291,8 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
         fun vdec(dir: File, z: FloatArray, H: Int, W: Int, times: IntArray = IntArray(32), qwen: Boolean = false): IntArray? {   // qwen: the Qwen-Image VAE, 16 channels
             val a = arch(Chip.detect()) ?: return null
             if (!loaded || !File(dir, "vdec.w").isFile) return null
-            val px = IntArray(64 * H * W); return px.takeIf { nVdec(a, dir.absolutePath, z, H, W, if (qwen) 1 else 0, px, times) == 0 } }
+            val px = IntArray(64 * H * W); val err = Resident.auxiliary({ vdecDrop() }) { nVdec(a, dir.absolutePath, z, H, W, if (qwen) 1 else 0, px, times) }
+            return px.takeIf { err == 0 } }
         /** vdec at any size: past [VDEC_WHOLE] pixels a side (the DSP's address space) overlapping tiles, blended with linear ramps. z [C x H x W] */
         const val VDEC_WHOLE = 1408
         fun vdecAny(dir: File, z: FloatArray, C: Int, H: Int, W: Int, times: IntArray = IntArray(32), qwen: Boolean = false, whole: Int = VDEC_WHOLE): IntArray? {
@@ -312,13 +320,13 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
         fun esr(dir: File, rgb: FloatArray, H: Int, W: Int): FloatArray? {
             val a = arch(Chip.detect()) ?: return null
             if (!loaded || !File(dir, "esr.w").isFile) return null
-            val out = FloatArray(48 * H * W); return out.takeIf { nEsr(a, dir.absolutePath, rgb, H, W, it, IntArray(4)) == 0 } }
+            val out = FloatArray(48 * H * W); return out.takeIf { Resident.auxiliary { nEsr(a, dir.absolutePath, rgb, H, W, out, IntArray(4)) } == 0 } }
         @JvmStatic private external fun nEsr(arch: String, dir: String, rgb: FloatArray, H: Int, W: Int, out: FloatArray, times: IntArray): Int
         /** the Qwen-Image VAE's encoder on the DSP: img [3 x H x W] -1..1 -> the latent's mean [16 x H / 8 x W / 8], from venc.w and venc.prm in [dir]; null where it can't run */
         fun qenc(dir: File, img: FloatArray, H: Int, W: Int): FloatArray? {
             val a = arch(Chip.detect()) ?: return null
             if (!loaded || !File(dir, "venc.w").isFile) return null
-            val z = FloatArray(16 * (H / 8) * (W / 8)); return z.takeIf { nQenc(a, dir.absolutePath, img, H, W, it, IntArray(4)) == 0 } }
+            val z = FloatArray(16 * (H / 8) * (W / 8)); return z.takeIf { Resident.auxiliary { nQenc(a, dir.absolutePath, img, H, W, z, IntArray(4)) } == 0 } }
         @JvmStatic private external fun nQenc(arch: String, dir: String, img: FloatArray, H: Int, W: Int, z: FloatArray, times: IntArray): Int
         @JvmStatic private external fun nVdec(arch: String, dir: String, z: FloatArray, H: Int, W: Int, qw: Int, px: IntArray, times: IntArray): Int
         /** SDXL (SdxlGen): the Euler loop over the UNet's folder, z the noise in and the latent out; step(i, n) true stops it (-99) */
@@ -326,7 +334,7 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
             val a = arch(Chip.detect()) ?: return -1
             return nXlGen(a, dir, ctx, y, z, lh, lw, steps, cfg, object : XlStep { override fun step(i: Int, n: Int) = step(i, n) })
         }
-        fun xlVae(dir: String, z: FloatArray, lh: Int, lw: Int, rgb: FloatArray): Int { val a = arch(Chip.detect()) ?: return -1; return nXlVae(a, dir, z, lh, lw, rgb) }
+        fun xlVae(dir: String, z: FloatArray, lh: Int, lw: Int, rgb: FloatArray): Int { val a = arch(Chip.detect()) ?: return -1; return Resident.auxiliary { nXlVae(a, dir, z, lh, lw, rgb) } }
         /** [xlVae] at any size: whole up to [whole] px a side, else in overlapping tiles (16 latent cells, ramps), as [vdecAny] does; its
          *  DSP address space is 100 MB + 1536 B a pixel, so 1408 x 1408 is the most in one piece. z [C x lh x lw] ->
          *  rgb [3 x 8lh x 8lw] in -1..1; throws when the VAE stops */
@@ -401,7 +409,7 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
          *  Offsets into moss_aux.f16 (see moss.inc); [ph] the rows' RoPE phases [t x 64]. 0 = done, else the caller falls back to the CPU path */
         fun mossRefine(aux: MossAux, hidden: FloatArray, t: Int, woffs: LongArray, boffs: LongArray, noffs: LongArray, ph: FloatArray?, out: FloatArray): Int {
             val arch = arch(Chip.detect()) ?: return -100
-            return if (!loaded) -101 else runCatching { nMossRefine(arch, aux.handle, hidden, t, woffs, boffs, noffs, ph, out) }.getOrElse { -102 }
+            return if (!loaded) -101 else runCatching { Resident.auxiliary { nMossRefine(arch, aux.handle, hidden, t, woffs, boffs, noffs, ph, out) } }.getOrElse { -102 }
         }
         @JvmStatic private external fun nMossRefine(arch: String, aux: Long, hidden: FloatArray, t: Int, woffs: LongArray, boffs: LongArray, noffs: LongArray, ph: FloatArray?, out: FloatArray): Int
         @JvmStatic private external fun nK2Bake(base: String, lora: String, out: String, nb: Int, strength: Float): Int
@@ -429,7 +437,7 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
                 val arr = p.optJSONArray(keys[i]) ?: return false
                 offs[i] = arr.getLong(0)
             }
-            return nK2Txt(a, onnx.absolutePath, offs, cond, s, loraA, loraB, out) == 0
+            return Resident.auxiliary { nK2Txt(a, onnx.absolutePath, offs, cond, s, loraA, loraB, out) } == 0
         }
         @JvmStatic private external fun nK2Vis(arch: String, onnx: String, pat: FloatArray, pos: FloatArray, rot: FloatArray,
                                                n: Int, merged: FloatArray, ds: FloatArray): Int
@@ -437,7 +445,7 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
         fun k2Vis(onnx: File, pat: FloatArray, pos: FloatArray, rot: FloatArray, n: Int, merged: FloatArray, ds: FloatArray): Boolean {
             val a = arch(Chip.detect()) ?: return false
             if (!loaded || !onnx.isFile || n <= 0 || n % 4 != 0) return false
-            return nK2Vis(a, onnx.absolutePath, pat, pos, rot, n, merged, ds) == 0
+            return Resident.auxiliary { nK2Vis(a, onnx.absolutePath, pat, pos, rot, n, merged, ds) } == 0
         }
         @JvmStatic private external fun nStepProf(out: DoubleArray)
     }
@@ -454,7 +462,7 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
     class Qte internal constructor(private var h: Long) : AutoCloseable {
         fun encode(ids: IntArray, layers: (Int) -> Unit = {}): FloatArray {
             val out = FloatArray(ids.size * 4096)
-            val r = withProgress({ nQteProgress(h) }, 32, layers) { nQteEncode(h, ids, out) }
+            val r = Resident.auxiliary { withProgress({ nQteProgress(h) }, 32, layers) { nQteEncode(h, ids, out) } }
             if (r != 0) error("text encoder failed ($r)"); return out
         }
         override fun close() { if (h != 0L) { nQteClose(h); h = 0L } }
@@ -464,14 +472,14 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
     class Kte internal constructor(private var h: Long) : AutoCloseable {
         fun encode(emb: File, ids: IntArray, outputs: Int = 12, d: Int = 2560): FloatArray {
             val out = FloatArray(outputs * ids.size * d)
-            val r = nKteEncode(h, emb.absolutePath, ids, out)
+            val r = Resident.auxiliary { nKteEncode(h, emb.absolutePath, ids, out) }
             if (r != 0) error("text encoder failed ($r)"); return out
         }
         /** with pictures: [ids] has -1 for each vision row (vis.size / 2560 of them), [pos] the 3 x ids.size MRoPE positions,
          *  [ds] the DeepStack features [3 x nvis x 2560] */
         fun encodeGrounded(emb: File, ids: IntArray, vis: FloatArray, pos: IntArray, ds: FloatArray, outputs: Int = 12, d: Int = 2560): FloatArray {
             val out = FloatArray(outputs * ids.size * d)
-            val r = nKteEncodeGrounded(h, emb.absolutePath, ids, vis, pos, ds, out)
+            val r = Resident.auxiliary { nKteEncodeGrounded(h, emb.absolutePath, ids, vis, pos, ds, out) }
             if (r != 0) error("text encoder (with pictures) failed ($r)"); return out
         }
         override fun close() { if (h != 0L) { nKteClose(h); h = 0L } }
@@ -499,20 +507,20 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
         fun step(seq: java.nio.FloatBuffer, tvec: java.nio.FloatBuffer, cos: java.nio.FloatBuffer, sin: java.nio.FloatBuffer, ka: Int, kb: Int, ka2: Int, kb2: Int) {
             val e = nK2Step(h, seq, tvec, cos, sin, ka, kb, ka2, kb2)
             if (e == -99) throw InterruptedException("stopped after a block")
-            if (e != 0) error("engine step failed: ${Engine.why(e)}")
+            if (e != 0) Resident.failure("engine step failed: ${Engine.why(e)}")
         }
         fun stepRange(seq: java.nio.FloatBuffer, tvec: java.nio.FloatBuffer?, cos: java.nio.FloatBuffer, sin: java.nio.FloatBuffer,
                       b0: Int, b1: Int, L: Int, ka: Int, kb: Int, ka2: Int = 0, kb2: Int = 0) {
             val e = nK2StepRange(h, seq, tvec, cos, sin, b0, b1, L, ka, kb, ka2, kb2)
             if (e == -99) throw InterruptedException("stopped after a block")
-            if (e != 0) error("engine stepRange failed: ${Engine.why(e)}")
+            if (e != 0) Resident.failure("engine stepRange failed: ${Engine.why(e)}")
         }
         /** an edit step: [tvec0] (time 0) for the reference rows from [split] on; split = text rows + target rows, even */
         fun stepEdit(seq: java.nio.FloatBuffer, tvec: java.nio.FloatBuffer, tvec0: java.nio.FloatBuffer, cos: java.nio.FloatBuffer, sin: java.nio.FloatBuffer,
                      split: Int, ka: Int, kb: Int, ka2: Int, kb2: Int) {
             val e = nK2StepEdit(h, seq, tvec, tvec0, cos, sin, split, ka, kb, ka2, kb2)
             if (e == -99) throw InterruptedException("stopped after a block")
-            if (e != 0) error("engine edit step failed: ${Engine.why(e)}")
+            if (e != 0) Resident.failure("engine edit step failed: ${Engine.why(e)}")
         }
         override fun close() { if (h != 0L) { nK2Close(h); h = 0L } }
         fun progress() = if (h != 0L) nK2Progress(h) else 0

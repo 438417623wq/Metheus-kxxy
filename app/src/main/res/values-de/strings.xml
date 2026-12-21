@@ -10,13 +10,13 @@
     <string name="terms_english_only">"Die folgenden Bedingungen werden nur auf Englisch angezeigt."</string>
     <string name="read_the_full_license_and">"Vollständige Lizenz und Hinweise lesen"</string>
     <string name="this_app">"Diese App"</string>
-    <string name="kroma_is_free_software_under">"Metheus ist freie Software unter der GNU General Public License v3."</string>
+    <string name="kroma_is_free_software_under">"Metheus kxxy ist freie Software unter der GNU General Public License v3."</string>
     <string name="models_and_components">"Modelle und Komponenten"</string>
     <string name="krea_2_model_license">"Lizenz des Modells Krea 2"</string>
     <string name="krea_ai_s_license_for">"Die Lizenz von Krea.ai für das Modell Krea 2. Sie gilt für das Modell, nicht für den Quellcode dieser App."</string>
     <string name="anima_model_license">"Lizenz des Modells Anima"</string>
     <string name="circlestone_labs_license_for_the">"Die Lizenz von CircleStone Labs für das Modell Anima. Sie gilt für das Modell, nicht für den Quellcode dieser App."</string>
-    <string name="this_phone_s_chip_is">"Der Chip dieses Telefons, %1$s, wird nicht unterstützt. Metheus läuft auf Snapdragon-Chips mit Hexagon-NPU v73, v75, v79 oder v81: 8 Gen 2, 8s Gen 3, 7+ Gen 3, 7 Gen 4 (v73), 8 Gen 3 (v75), 8 Elite (v79) und 8 Elite Gen 5 / 8 Gen 5 (v81). Die Engine wird für jede NPU-Generation separat gebaut."</string>
+    <string name="this_phone_s_chip_is">"Der Chip dieses Telefons, %1$s, wird nicht unterstützt. Metheus kxxy läuft auf Snapdragon-Chips mit Hexagon-NPU v73, v75, v79 oder v81: 8 Gen 2, 8s Gen 3, 7+ Gen 3, 7 Gen 4 (v73), 8 Gen 3 (v75), 8 Elite (v79) und 8 Elite Gen 5 / 8 Gen 5 (v81). Die Engine wird für jede NPU-Generation separat gebaut."</string>
     <string name="send_the_log">"Protokoll senden"</string>
     <string name="download_on_wi_fi_only">"Nur per WLAN herunterladen"</string>
     <string name="free_storage">"Freier Speicher %1$s"</string>
@@ -50,7 +50,7 @@
     <string name="paused_press_again_to_resume">"Pausiert. Erneut drücken, um dort fortzufahren, wo es aufgehört hat."</string>
     <string name="models">"Modelle"</string>
     <string name="beta">"  ·  Beta"</string>
-    <string name="kroma_downloads_the_unquantized_fp16">"Metheus lädt die Modelle herunter. Unterbrochene Downloads werden fortgesetzt, und jede Datei wird geprüft."</string>
+    <string name="kroma_downloads_the_unquantized_fp16">"Metheus kxxy lädt die Modelle herunter. Unterbrochene Downloads werden fortgesetzt, und jede Datei wird geprüft."</string>
     <string name="back">"Zurück"</string>
     <string name="describe_the_picture_in_english">"Beschreibe das Bild auf Englisch oder schreibe in deiner Sprache und übersetze"</string>
     <string name="length">"Länge %1$s / %2$s"</string>
@@ -95,7 +95,7 @@
     <string name="turn_on">"Einschalten"</string>
     <string name="preparing">"Vorbereiten…"</string>
     <string name="progress">"Fortschritt"</string>
-    <string name="kroma_is_working">"Metheus arbeitet"</string>
+    <string name="kroma_is_working">"Metheus kxxy arbeitet"</string>
     <string name="prompt_too_long_only_the">"Prompt zu lang: nur die ersten %1$s von %2$s Tokens werden verwendet"</string>
     <string name="prompt_refused_nreason_it_combines">"Prompt abgelehnt.\nGrund: Er verbindet einen Minderjährigen mit sexuellem Inhalt. Die Richtlinie verbietet sexuelle Inhalte mit Minderjährigen ausnahmslos.\n"</string>
     <string name="ratio_not_available">"Dieses Seitenverhältnis ist für %1$s nicht verfügbar."</string>
@@ -104,7 +104,7 @@
     <string name="saved_to_gallery">"%1$s Bild(er) in Pictures/%2$s gespeichert."</string>
     <string name="not_saved_yet">"Noch nicht gespeichert: Zum Behalten auf Speichern drücken."</string>
     <string name="picture_s_ready">"%1$s Bild(er) fertig"</string>
-    <string name="uninstall_deletes_models">"Die Modelle liegen in der App. Beim Deinstallieren von Metheus werden sie ebenfalls gelöscht."</string>
+    <string name="uninstall_deletes_models">"Die Modelle liegen in der App. Beim Deinstallieren von Metheus kxxy werden sie ebenfalls gelöscht."</string>
     <string name="free_memory">"Freier Speicher %1$s"</string>
     <string name="close_other_apps">"Andere Apps schließen"</string>
     <string name="memory_freed">"Freier Arbeitsspeicher %1$s → %2$s"</string>
@@ -186,11 +186,11 @@
     <string name="this_picture_is_the_reference_now">"Dieses Bild ist jetzt die Referenz: Sage, was geändert werden soll"</string>
     <string name="this_picture_is_the_start_image">"Dieses Bild ist jetzt das Startbild (img2img)"</string>
     <string name="battery">"Akku"</string>
-    <string name="no_kroma_settings_in_that_picture">"Keine Metheus-Einstellungen in diesem Bild (anderswo erstellt, oder bearbeitet und erneut gespeichert)."</string>
+    <string name="no_kroma_settings_in_that_picture">"Keine Metheus kxxy-Einstellungen in diesem Bild (anderswo erstellt, oder bearbeitet und erneut gespeichert)."</string>
     <string name="sdxl_1_0_license_creativeml_open">"Lizenz für SDXL 1.0 (CreativeML Open RAIL++-M)"</string>
     <string name="flux_2_klein_9b_license_flux">"Lizenz für FLUX.2 [klein] 9B (FLUX Non-Commercial License)"</string>
     <string name="plamo_community_license_translation">"PLaMo Community License (Übersetzung)"</string>
-    <string name="s_has_a_hexagon_npu_but" formatted="false">"%s hat eine Hexagon-NPU, aber eine kleinere als die des 8 Gen 2, mit dem es sich eine Generation teilt (weniger schneller Speicher, und fp16 ist in der Matrixeinheit womöglich deaktiviert). Die Engine von Metheus läuft darauf eventuell noch nicht. Das Senden des Protokolls zeigt genau, was dieser Chip hat, und das braucht man, um ihn zu unterstützen."</string>
+    <string name="s_has_a_hexagon_npu_but" formatted="false">"%s hat eine Hexagon-NPU, aber eine kleinere als die des 8 Gen 2, mit dem es sich eine Generation teilt (weniger schneller Speicher, und fp16 ist in der Matrixeinheit womöglich deaktiviert). Die Engine von Metheus kxxy läuft darauf eventuell noch nicht. Das Senden des Protokolls zeigt genau, was dieser Chip hat, und das braucht man, um ihn zu unterstützen."</string>
     <string name="ui_preview_debug_build_nothing_is">"UI-Vorschau (Debug-Build, es wird nichts gezeichnet)"</string>
     <string name="include_the_built_in_model_untick">"Integriertes Modell einschließen (abwählen, um nur eigene Fine-Tunes zu nutzen)"</string>
     <string name="q8_about_half_the_size_close">"Q8 (etwa halbe Größe, nahe an FP16)"</string>
@@ -349,7 +349,7 @@
     <string name="basis_krea_2_community_license_4">"Grundlage: Krea 2 Community License §4.2 und die Acceptable Use Policy von Krea. Volltext: Einstellungen → Lizenz und Hinweise."</string>
     <string name="basis_the_law_and_the_circlestone">"Grundlage: das Gesetz und die CircleStone Non-Commercial License §4(a)(iv), die Darstellungen sexuellen Kindesmissbrauchs verbietet. Volltext: Einstellungen → Lizenz und Hinweise."</string>
     <string name="basis_the_law_child_sexual_abuse">"Grundlage: das Gesetz (Darstellungen sexuellen Kindesmissbrauchs)."</string>
-    <string name="basis_kroma_s_own_age_setting">"Grundlage: Metheuss eigene Alterseinstellung, nicht die Modelllizenz: Inhalte für Erwachsene werden angezeigt, sobald ein Erwachsener sie in den Einstellungen einschaltet."</string>
+    <string name="basis_kroma_s_own_age_setting">"Grundlage: Metheus kxxys eigene Alterseinstellung, nicht die Modelllizenz: Inhalte für Erwachsene werden angezeigt, sobald ein Erwachsener sie in den Einstellungen einschaltet."</string>
     <string name="picture_discarded_minor">"Bild verworfen.\nGrund: Der Klassifikator hat es als Inhalt für Erwachsene eingestuft, Wert %1$.2f, und der Prompt bezieht sich auf einen Minderjährigen. Die Richtlinie verbietet sexuelle Inhalte mit Minderjährigen.\n"</string>
     <string name="picture_blurred_adult">"Bild unscharf gemacht und nicht gespeichert.\nGrund: Der Klassifikator hat es als Inhalt für Erwachsene eingestuft: Wert %1$.2f, Schwelle %2$.2f. "</string>
     <string name="adult_setting_can_turn_off">"Inhalte für Erwachsene sind an sich nicht verboten: Erwachsene können dies in den Einstellungen ausschalten. "</string>
@@ -426,7 +426,7 @@
     <string name="up_to_3_references_remove_one">"Bis zu 3 Referenzbilder: tippe auf das ✕ eines Bildes, um es zu entfernen"</string>
     <string name="remove_this_reference">"Diese Referenz entfernen"</string>
     <string name="opt_battery_free">"Im Hintergrund weiterlaufen (ohne Akkubegrenzung)"</string>
-    <string name="battery_free_ask">"Manche Telefone beenden Hintergrund-Apps, um Akku zu sparen. Dadurch brechen lange Serien und Downloads ab. Metheus ohne Akkubegrenzung laufen lassen?"</string>
+    <string name="battery_free_ask">"Manche Telefone beenden Hintergrund-Apps, um Akku zu sparen. Dadurch brechen lange Serien und Downloads ab. Metheus kxxy ohne Akkubegrenzung laufen lassen?"</string>
     <string name="edit_whole">"Ganzes Ergebnis"</string>
     <string name="edit_changed_only">"Nur Geändertes"</string>
     <string name="point_select">"Antippen zum Auswählen"</string>
@@ -451,8 +451,8 @@
     <string name="saved_to_app_album">"%1$s Bild(er) im App-Album gespeichert."</string>
     <string name="album_delete_private">"%1$d Bild(er) aus dem App-Album löschen? Das lässt sich nicht rückgängig machen."</string>
     <string name="album_private">"Album nicht in der Galerie des Telefons zeigen"</string>
-    <string name="album_private_note">"Gespeicherte Bilder bleiben nur in Metheus, nicht in der Galerie. Beim Deinstallieren werden sie gelöscht; was bleiben soll, über Teilen exportieren."</string>
-    <string name="album_move_in">"Die %1$d Metheus-Bilder aus der Galerie ins App-Album verschieben? Das System fragt, bevor sie aus der Galerie entfernt werden."</string>
+    <string name="album_private_note">"Gespeicherte Bilder bleiben nur in Metheus kxxy, nicht in der Galerie. Beim Deinstallieren werden sie gelöscht; was bleiben soll, über Teilen exportieren."</string>
+    <string name="album_move_in">"Die %1$d Metheus kxxy-Bilder aus der Galerie ins App-Album verschieben? Das System fragt, bevor sie aus der Galerie entfernt werden."</string>
     <string name="album_move">"Verschieben"</string>
     <string name="trash_desc">"Bild löschen"</string>
     <string name="trash_ask_title">"Dieses Bild löschen?"</string>
@@ -467,13 +467,13 @@
     <string name="album_move_back">"Zurückverschieben"</string>
     <string name="album_keep_in_app">"In der App behalten"</string>
     <string name="album_old_title">"Frühere Bilder einlesen?"</string>
-    <string name="album_old_msg">"Bilder, die Metheus vor dieser Installation gespeichert hat (Pictures/%1$s in der Galerie), fehlen im Album: Ohne Fotoberechtigung sieht die App nur, was diese Installation gespeichert hat. Erlaube im nächsten Bildschirm nur diesen Ordner, dann erscheinen sie alle hier. Andere Ordner sieht die App nicht."</string>
+    <string name="album_old_msg">"Bilder, die Metheus kxxy vor dieser Installation gespeichert hat (Pictures/%1$s in der Galerie), fehlen im Album: Ohne Fotoberechtigung sieht die App nur, was diese Installation gespeichert hat. Erlaube im nächsten Bildschirm nur diesen Ordner, dann erscheinen sie alle hier. Andere Ordner sieht die App nicht."</string>
     <string name="album_old_load">"Einlesen"</string>
     <string name="album_old_skip">"Nein"</string>
     <string name="album_old_button">"Frühere Bilder einlesen"</string>
     <string name="int8_from_low_bit">"INT8 · schneller, etwa doppelt so groß wie die Datei, Qualität der Datei"</string>
     <string name="album_select_all">"Alle auswählen"</string>
-    <string name="album_move_in2">"Die %1$d Metheus-Bild(er) aus der Galerie ins App-Album verschieben? Sie werden aus der Galerie gelöscht (das System fragt einmal; bei Nein ändert sich nichts). Schaltest du das später aus, lassen sie sich zurückverschieben."</string>
+    <string name="album_move_in2">"Die %1$d Metheus kxxy-Bild(er) aus der Galerie ins App-Album verschieben? Sie werden aus der Galerie gelöscht (das System fragt einmal; bei Nein ändert sich nichts). Schaltest du das später aus, lassen sie sich zurückverschieben."</string>
     <string name="album_not_now">"Später"</string>
     <string name="trash_saved_goes">"Die in der Galerie oder im Album gespeicherte Kopie wird ebenfalls gelöscht."</string>
     <string name="start_image_add">"+ Startbild hinzufügen (img2img)"</string>
@@ -496,4 +496,17 @@
     <string name="fixed_prompt">"Fester Prompt"</string>
     <string name="fixed_prompt_hint">"Nur für dieses Modell, immer vor den Prompt gesetzt"</string>
     <string name="negative_prompt">"Negativer Prompt"</string>
+    <string name="kxxy_details">Bilddetails</string>
+    <string name="kxxy_details_hint">Bild oben fixieren und darunter durch Einstellungen, Laufzeiten und Prompts scrollen.</string>
+    <string name="details_copy">Prompt kopieren</string>
+    <string name="details_copied">Prompt kopiert</string>
+    <string name="details_copy_failed">Kopieren fehlgeschlagen</string>
+    <string name="details_pair">Destillationspaar</string>
+    <string name="details_source">Quelle</string>
+    <string name="details_ui">App</string>
+    <string name="details_tavern">Taverne</string>
+    <string name="details_stages">Phasen</string>
+    <string name="details_encode">Kodierung</string>
+    <string name="details_total">Gesamt</string>
+    <string name="details_zoom">Vergrößerung</string>
 </resources>

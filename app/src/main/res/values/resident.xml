@@ -1,0 +1,20 @@
+<resources>
+    <string name="resident_title">Keep model loaded</string>
+    <string name="resident_cache">Cache prompts</string>
+    <string name="resident_duration">Idle timeout</string>
+    <string name="resident_always">No timeout</string>
+    <string name="resident_minutes">%1$d min</string>
+    <string name="resident_release">Release model now</string>
+    <string name="resident_hint">Keep one drawing engine available between images. It is released when memory runs low. Cache up to 5 prompts in memory. SDXL supports prompt caching only.</string>
+    <string name="resident_empty">Unloaded</string>
+    <string name="resident_ready">Loaded</string>
+    <string name="resident_text_only">Prompts cached only</string>
+    <string name="resident_working">Generating</string>
+    <string name="resident_pending">Release pending</string>
+    <string name="resident_text_hit">Reused cached prompt</string>
+    <string name="resident_encoding">Processing prompt…</string>
+    <string name="resident_loading">Loading model and initializing NPU…</string>
+    <string name="resident_hit">Reused loaded model</string>
+    <string name="resident_retry">Reloading model…</string>
+    <string name="resident_check">Checking loaded model…</string>
+</resources>

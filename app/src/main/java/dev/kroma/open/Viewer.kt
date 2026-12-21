@@ -34,6 +34,7 @@ internal class ZoomView(ctx: Context, private val onSwipe: (Int) -> Unit) : View
     private var zoomed = false
 
     fun show(b: Bitmap) { bmp = b; reset(); invalidate() }
+    fun clear() { bmp = null; invalidate() }
 
     private fun reset() {
         val b = bmp ?: return
@@ -82,7 +83,16 @@ internal class ZoomView(ctx: Context, private val onSwipe: (Int) -> Unit) : View
 
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean { pinch.onTouchEvent(e); taps.onTouchEvent(e); return true }
-    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { reset() }
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        // Hiding the panel during a pinch changes the viewport. Keep the zoom and focus.
+        val image = bmp
+        if (!zoomed || image == null || ow != w || oh <= 0 || h <= 0) { reset(); return }
+        val nextFit = minOf(w.toFloat() / image.width, h.toFloat() / image.height)
+        val ratio = nextFit / fit
+        dx = w / 2f + (dx - ow / 2f) * ratio
+        dy = h / 2f + (dy - oh / 2f) * ratio
+        fit = nextFit; scale *= ratio; clamp()
+    }
     override fun onDraw(c: Canvas) {
         val b = bmp ?: return
         m.setScale(scale, scale); m.postTranslate(dx, dy)
@@ -142,13 +152,16 @@ internal fun MainActivity.openViewer() {
     // the information panel: a band of its own between the picture and the buttons, never over the picture (the picture fits
     // the space left, which costs a square picture nothing on a tall screen). A tap folds it away and gives the picture the room
     var infoWanted = true
+    var details: DetailViewer? = null
     val info = TextView(this).apply {
         setTextColor(Color.argb(230, 255, 255, 255)); textSize = 12.5f; setLineSpacing(0f, 1.15f); setPadding(px(14), px(6), px(14), px(2))
     }
     fun sync() {
         use.visibility = if (lastMeta != null && !running) View.VISIBLE else View.GONE; shareBtn.isEnabled = lastFile != null && !running; delBtn.isEnabled = shareBtn.isEnabled
         // where in this session's pictures it is, when there is more than one to page through
-        info.text = (if (shots.size > 1) "${shotAt + 1} / ${shots.size}\n" else "") + pictureInfo(lastMeta)
+        val position = if (shots.size > 1) "${shotAt + 1} / ${shots.size}" else ""
+        if (details != null) details?.bind(lastBitmap, lastMeta, position)
+        else info.text = (if (position.isEmpty()) "" else "$position\n") + pictureInfo(lastMeta)
     }
     zoom = ZoomView(this) { step ->
         val before = lastBitmap
@@ -163,10 +176,23 @@ internal fun MainActivity.openViewer() {
     zoom.onTap = { infoWanted = !infoWanted; info.visibility = if (infoWanted) View.VISIBLE else View.GONE }
     // enlarged: the panel steps aside (it comes back as it was when the picture is fitted again)
     zoom.onZoomed = { z -> info.visibility = if (infoWanted && !z) View.VISIBLE else View.GONE }
+    val close = button(tr(R.string.close)) { dlg.dismiss() }
+    if (showPictureDetails()) {
+        val viewer = DetailViewer(this, zoom)
+        details = viewer
+        dlg.setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); fitsSystemWindows = true
+            addView(viewer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(detailRow(viewer.copy, use))
+            addView(detailRow(shareBtn, delBtn, close))
+        })
+        zoom.show(first); sync(); dlg.show()
+        return
+    }
     val bar = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(px(10), px(8), px(10), px(12))
-        listOf(use, shareBtn, delBtn, button(tr(R.string.close)) { dlg.dismiss() }).forEachIndexed { i, v ->
-            v.setPadding(px(6), px(6), px(6), px(6)); (v as android.widget.Button).fitOneLine(15f)
+        listOf(use, shareBtn, delBtn, close).forEachIndexed { i, v ->
+            v.setPadding(px(6), px(6), px(6), px(6)); v.fitOneLine(15f)
             addView(v, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, if (i == 0) 1.6f else 1f).apply { if (i > 0) marginStart = px(8) }) }
     }
     val root = LinearLayout(this).apply {

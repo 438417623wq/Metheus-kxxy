@@ -10,13 +10,13 @@
     <string name="terms_english_only">""</string>
     <string name="read_the_full_license_and">"Read the full license and notices"</string>
     <string name="this_app">"This app"</string>
-    <string name="kroma_is_free_software_under">"Metheus is free software under the GNU General Public License v3."</string>
+    <string name="kroma_is_free_software_under">"Metheus kxxy is free software under the GNU General Public License v3."</string>
     <string name="models_and_components">"Models and components"</string>
     <string name="krea_2_model_license">"Krea 2 model license"</string>
     <string name="krea_ai_s_license_for">"Krea.ai's license for the Krea 2 model. It applies to the model, not to this app's source code."</string>
     <string name="anima_model_license">"Anima model license"</string>
     <string name="circlestone_labs_license_for_the">"CircleStone Labs' license for the Anima model. It applies to the model, not to this app's source code."</string>
-    <string name="this_phone_s_chip_is">"This phone's chip, %1$s, is not supported. Metheus runs on Snapdragon chips with a Hexagon v73, v75, v79 or v81 NPU: 8 Gen 2, 8s Gen 3, 7+ Gen 3, 7 Gen 4 (v73), 8 Gen 3 (v75), 8 Elite (v79) and 8 Elite Gen 5 / 8 Gen 5 (v81). The engine is built separately for each NPU generation."</string>
+    <string name="this_phone_s_chip_is">"This phone's chip, %1$s, is not supported. Metheus kxxy runs on Snapdragon chips with a Hexagon v73, v75, v79 or v81 NPU: 8 Gen 2, 8s Gen 3, 7+ Gen 3, 7 Gen 4 (v73), 8 Gen 3 (v75), 8 Elite (v79) and 8 Elite Gen 5 / 8 Gen 5 (v81). The engine is built separately for each NPU generation."</string>
     <string name="send_the_log">"Send the log"</string>
     <string name="download_on_wi_fi_only">"Download on Wi-Fi only"</string>
     <string name="free_storage">"Free storage %1$s"</string>
@@ -51,7 +51,7 @@
     <string name="paused_press_again_to_resume">"Paused. Press again to resume where it stopped."</string>
     <string name="models">"Models"</string>
     <string name="beta">"  ·  beta"</string>
-    <string name="kroma_downloads_the_unquantized_fp16">"Metheus downloads the models. Downloads resume if interrupted, and every file is verified."</string>
+    <string name="kroma_downloads_the_unquantized_fp16">"Metheus kxxy downloads the models. Downloads resume if interrupted, and every file is verified."</string>
     <string name="back">"Back"</string>
     <string name="describe_the_picture_in_english">"Describe the picture in English, or write in your language and translate"</string>
     <string name="length">"Length %1$s / %2$s"</string>
@@ -98,7 +98,7 @@
     <string name="turn_on">"Turn on"</string>
     <string name="preparing">"Preparing…"</string>
     <string name="progress">"Progress"</string>
-    <string name="kroma_is_working">"Metheus is working"</string>
+    <string name="kroma_is_working">"Metheus kxxy is working"</string>
     <string name="prompt_too_long_only_the">"Prompt too long: only the first %1$s of %2$s tokens are used"</string>
     <string name="prompt_refused_nreason_it_combines">"Prompt refused.\nReason: it combines a minor with sexual content. The policy prohibits sexual content involving minors, without exception.\n"</string>
     <string name="ratio_not_available">"This aspect ratio is not available for %1$s."</string>
@@ -107,7 +107,7 @@
     <string name="saved_to_gallery">"Saved %1$s picture(s) to Pictures/%2$s."</string>
     <string name="not_saved_yet">"Not saved yet: press Save to keep it."</string>
     <string name="picture_s_ready">"%1$s picture(s) ready"</string>
-    <string name="uninstall_deletes_models">"Models are stored inside the app. Uninstalling Metheus deletes them too."</string>
+    <string name="uninstall_deletes_models">"Models are stored inside the app. Uninstalling Metheus kxxy deletes them too."</string>
     <string name="free_memory">"Free memory %1$s"</string>
     <string name="close_other_apps">"Close other apps"</string>
     <string name="memory_freed">"Free memory %1$s → %2$s"</string>
@@ -189,11 +189,11 @@
     <string name="this_picture_is_the_reference_now">"This picture is the reference now: say what to change"</string>
     <string name="this_picture_is_the_start_image">"This picture is the start image now (img2img)"</string>
     <string name="battery">"battery"</string>
-    <string name="no_kroma_settings_in_that_picture">"No Metheus settings in that picture (made elsewhere, or edited and saved again)."</string>
+    <string name="no_kroma_settings_in_that_picture">"No Metheus kxxy settings in that picture (made elsewhere, or edited and saved again)."</string>
     <string name="sdxl_1_0_license_creativeml_open">"SDXL 1.0 license (CreativeML Open RAIL++-M)"</string>
     <string name="flux_2_klein_9b_license_flux">"FLUX.2 [klein] 9B license (FLUX Non-Commercial License)"</string>
     <string name="plamo_community_license_translation">"PLaMo Community License (translation)"</string>
-    <string name="s_has_a_hexagon_npu_but" formatted="false">"%s has a Hexagon NPU, but a smaller one than the 8 Gen 2's it shares a generation with (less fast memory, and fp16 may be off in its matrix unit). Metheus's engine may not run on it yet. Sending the log tells exactly what this chip has, which is what supporting it needs."</string>
+    <string name="s_has_a_hexagon_npu_but" formatted="false">"%s has a Hexagon NPU, but a smaller one than the 8 Gen 2's it shares a generation with (less fast memory, and fp16 may be off in its matrix unit). Metheus kxxy's engine may not run on it yet. Sending the log tells exactly what this chip has, which is what supporting it needs."</string>
     <string name="ui_preview_debug_build_nothing_is">"UI preview (debug build, nothing is drawn)"</string>
     <string name="include_the_built_in_model_untick">"Include the built-in model (untick to use only fine-tunes you bring in)"</string>
     <string name="q8_about_half_the_size_close">"Q8 (about half the size, close to FP16)"</string>
@@ -353,7 +353,7 @@
     <string name="basis_krea_2_community_license_4">"Basis: Krea 2 Community License §4.2 and Krea's Acceptable Use Policy. Full text: Settings → License and notices."</string>
     <string name="basis_the_law_and_the_circlestone">"Basis: the law, and the CircleStone Non-Commercial License §4(a)(iv), which prohibits child sexual abuse material. Full text: Settings → License and notices."</string>
     <string name="basis_the_law_child_sexual_abuse">"Basis: the law (child sexual abuse material)."</string>
-    <string name="basis_kroma_s_own_age_setting">"Basis: Metheus's own age setting, not the model's license: adult content is shown once an adult turns it on in Settings."</string>
+    <string name="basis_kroma_s_own_age_setting">"Basis: Metheus kxxy's own age setting, not the model's license: adult content is shown once an adult turns it on in Settings."</string>
     <string name="picture_discarded_minor">"Picture discarded.\nReason: the classifier rated it as adult content, score %1$.2f, and the prompt refers to a minor. The policy prohibits sexual content involving minors.\n"</string>
     <string name="picture_blurred_adult">"Picture blurred and not saved.\nReason: the classifier rated it as adult content: score %1$.2f, threshold %2$.2f. "</string>
     <string name="adult_setting_can_turn_off">"Adult content itself is not prohibited: adults can turn this off in Settings. "</string>
@@ -430,7 +430,7 @@
     <string name="up_to_3_references_remove_one">"Up to 3 reference pictures: tap ✕ on one to remove it"</string>
     <string name="remove_this_reference">"Remove this reference"</string>
     <string name="opt_battery_free">"Keep running in the background (no battery limit)"</string>
-    <string name="battery_free_ask">"Some phones stop apps in the background to save battery, which cuts off long batches and downloads. Allow Metheus to run without a battery limit?"</string>
+    <string name="battery_free_ask">"Some phones stop apps in the background to save battery, which cuts off long batches and downloads. Allow Metheus kxxy to run without a battery limit?"</string>
     <string name="edit_whole">"Whole result"</string>
     <string name="edit_changed_only">"Changed part only"</string>
     <string name="point_select">"Tap to select"</string>
@@ -455,8 +455,8 @@
     <string name="saved_to_app_album">"Saved %1$s picture(s) to the app album."</string>
     <string name="album_delete_private">"Delete %1$d picture(s) from the app album? This cannot be undone."</string>
     <string name="album_private">"Keep the album out of the phone\'s gallery"</string>
-    <string name="album_private_note">"Saved pictures stay inside Metheus, not in the gallery. Uninstalling Metheus deletes them; share or export what you want to keep."</string>
-    <string name="album_move_in">"Move the %1$d Metheus picture(s) already in the gallery into the app album? The system asks before removing them from the gallery."</string>
+    <string name="album_private_note">"Saved pictures stay inside Metheus kxxy, not in the gallery. Uninstalling Metheus kxxy deletes them; share or export what you want to keep."</string>
+    <string name="album_move_in">"Move the %1$d Metheus kxxy picture(s) already in the gallery into the app album? The system asks before removing them from the gallery."</string>
     <string name="album_move">"Move"</string>
     <string name="trash_desc">"Delete the picture"</string>
     <string name="trash_ask_title">"Delete this picture?"</string>
@@ -471,13 +471,13 @@
     <string name="album_move_back">"Move back"</string>
     <string name="album_keep_in_app">"Keep in the app"</string>
     <string name="album_old_title">"Bring in earlier pictures?"</string>
-    <string name="album_old_msg">"Pictures Metheus saved before this install (Pictures/%1$s in the gallery) are not in the album: without a photo permission the app sees only what this install saved. Allow that one folder in the next screen and they all show here. The app sees no other folder."</string>
+    <string name="album_old_msg">"Pictures Metheus kxxy saved before this install (Pictures/%1$s in the gallery) are not in the album: without a photo permission the app sees only what this install saved. Allow that one folder in the next screen and they all show here. The app sees no other folder."</string>
     <string name="album_old_load">"Bring them in"</string>
     <string name="album_old_skip">"Don\'t"</string>
     <string name="album_old_button">"Bring in earlier pictures"</string>
     <string name="int8_from_low_bit">"INT8 · faster, about twice the file's size, the file's quality"</string>
     <string name="album_select_all">"Select all"</string>
-    <string name="album_move_in2">"Move the %1$d Metheus picture(s) in the gallery into the app album? They leave the gallery (the system asks once); if you say no there, nothing changes. Turning this off later can move them back."</string>
+    <string name="album_move_in2">"Move the %1$d Metheus kxxy picture(s) in the gallery into the app album? They leave the gallery (the system asks once); if you say no there, nothing changes. Turning this off later can move them back."</string>
     <string name="album_not_now">"Not now"</string>
     <string name="trash_saved_goes">"Its copy saved in the gallery or the album is deleted too."</string>
     <string name="start_image_add">"+ Add a start image (img2img)"</string>
@@ -500,4 +500,35 @@
     <string name="fixed_prompt">"Fixed prompt"</string>
     <string name="fixed_prompt_hint">"Always put before the prompt, for this model only"</string>
     <string name="negative_prompt">"Negative prompt"</string>
+    <string name="kxxy_title">"KXXY"</string>
+    <string name="kxxy_fixed">"Auto ×2"</string>
+    <string name="kxxy_keep">"Keep original too"</string>
+    <string name="kxxy_hint">"Enlarge each new picture once. Save and Share use the enlarged picture."</string>
+    <string name="kxxy_missing">"The ×2 upscaler is unavailable. Check your device and model downloads."</string>
+    <string name="kxxy_on">"On"</string>
+    <string name="kxxy_off">"Off"</string>
+    <string name="kxxy_running">"Upscaling automatically…"</string>
+    <string name="kxxy_failed">"Upscale failed, original kept"</string>
+    <string name="kxxy_stopped">"Upscale stopped, original kept"</string>
+    <string name="kxxy_collapsed">Collapsed</string>
+    <string name="kxxy_expanded">Expanded</string>
+    <string name="tavern_title">Tavern mode</string>
+    <string name="tavern_acceleration">Continuous generation boost</string>
+    <string name="tavern_acceleration_hint">Queue ahead, skip intermediate previews and deliver the previous PNG while drawing the next picture.</string>
+    <string name="tavern_online">Listening on port %1$d</string>
+    <string name="tavern_offline">Not connected. Check the port.</string>
+    <string name="tavern_hint">Use the same port (%1$d) in Tavern v10. Each tag draws one picture with the current app settings.</string>
+    <string name="kxxy_details">Detailed picture information</string>
+    <string name="kxxy_details_hint">Pin the image above scrollable settings, timings and prompts.</string>
+    <string name="details_copy">Copy prompt</string>
+    <string name="details_copied">Prompt copied</string>
+    <string name="details_copy_failed">Could not copy prompt</string>
+    <string name="details_pair">Distillation pair</string>
+    <string name="details_source">Source</string>
+    <string name="details_ui">App</string>
+    <string name="details_tavern">Tavern</string>
+    <string name="details_stages">Stages</string>
+    <string name="details_encode">Encoding</string>
+    <string name="details_total">Total</string>
+    <string name="details_zoom">Upscaling</string>
 </resources>

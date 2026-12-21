@@ -1,0 +1,20 @@
+<resources>
+    <string name="resident_title">模型常驻</string>
+    <string name="resident_cache">提示词缓存</string>
+    <string name="resident_duration">常驻时间</string>
+    <string name="resident_always">一直常驻</string>
+    <string name="resident_minutes">%1$d 分钟</string>
+    <string name="resident_release">立即释放模型</string>
+    <string name="resident_hint">出图后保留一个绘图引擎，加快连续生成。内存不足时自动释放。最多在内存中缓存 5 组提示词。SDXL 仅支持提示词缓存。</string>
+    <string name="resident_empty">未常驻</string>
+    <string name="resident_ready">已常驻</string>
+    <string name="resident_text_only">仅提示词缓存</string>
+    <string name="resident_working">生成中</string>
+    <string name="resident_pending">等待释放</string>
+    <string name="resident_text_hit">已复用提示词缓存</string>
+    <string name="resident_encoding">正在处理提示词…</string>
+    <string name="resident_loading">正在加载模型并初始化 NPU…</string>
+    <string name="resident_hit">已复用常驻模型</string>
+    <string name="resident_retry">正在重新加载模型…</string>
+    <string name="resident_check">正在检查常驻模型…</string>
+</resources>
