@@ -59,8 +59,7 @@ object TagSnap {
         val nameSet = names.toHashSet()
         /** Danbooru's own aliases (tags/aliases.tsv, active ones whose tag is in the list: maid outfit -> maid, twin tails -> twintails) */
         val alias: Map<String, String> = runCatching { File(root, "tags/aliases.tsv").readLines().mapNotNull { l -> l.split('\t').takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap() }.getOrDefault(emptyMap())
-        val vec: FloatArray = ByteBuffer.wrap(File(root, "tags/tags_e256.f16").readBytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().let { s ->
-            FloatArray(s.remaining()) { android.util.Half.toFloat(s.get(it)) } }
+        val vec: FloatArray = modelFp16(File(root, "tags/tags_e256.f16").readBytes())
         val env: OrtEnvironment = OrtEnvironment.getEnvironment()
         val sess: OrtSession = env.createSession(File(root, "tags/model_quantized.onnx").absolutePath, OrtSession.SessionOptions().apply { setIntraOpNumThreads(4) })
     }

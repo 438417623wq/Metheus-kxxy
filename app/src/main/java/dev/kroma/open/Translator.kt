@@ -102,7 +102,7 @@ object Translator {
         return run1(ctx, root, src, lang, log)
     }
 
-    private fun run1(ctx: Context, root: File, src: String, lang: String, log: (String) -> Unit): String? {
+    @Synchronized private fun run1(ctx: Context, root: File, src: String, lang: String, log: (String) -> Unit): String? {
         if (!present(root)) { log("translation: no PLaMo model (plamo/$GGUF)"); return null }
         val exe = File(ctx.applicationInfo.nativeLibraryDir, "libllamacomp.so"); if (!exe.isFile) { log("translation: libllamacomp.so missing"); return null }
         val t0 = System.currentTimeMillis()

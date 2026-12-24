@@ -13,9 +13,11 @@ object SizeLock {
     /**
      * Every size with sides in 64s whose width / height is within [SLACK] of [ratio] and whose area is at most [cap], smallest
      * first, both sides never shrinking along the list. [fits] is the model's own further rule (SDXL's). [keep] is a size that
-     * belongs on the list as it is (the ratio's preset) when it passes the same rules.
+     * belongs on the list as it is (the ratio's preset) when it passes the same rules; [extra] adds explicit shortcut stops that
+     * remain valid even when their rounded sides sit just outside the normal ratio tolerance.
      */
-    fun sizes(ratio: Double, cap: Double, keep: Pair<Int, Int>? = null, fits: (Pair<Int, Int>) -> Boolean = { true }): List<Pair<Int, Int>> {
+    fun sizes(ratio: Double, cap: Double, keep: Pair<Int, Int>? = null, fits: (Pair<Int, Int>) -> Boolean = { true },
+              extra: List<Pair<Int, Int>> = emptyList()): List<Pair<Int, Int>> {
         fun error(s: Pair<Int, Int>) = abs(s.first.toDouble() / s.second / ratio - 1)
         fun ok(s: Pair<Int, Int>) = s.first in MIN..MAX && s.second in MIN..MAX && s.first % 64 == 0 && s.second % 64 == 0 &&
             s.first.toDouble() * s.second <= cap && fits(s)
@@ -31,6 +33,7 @@ object SizeLock {
             found.removeAll { (it.first - keep.first).toLong() * (it.second - keep.second) < 0 || it.first == keep.first || it.second == keep.second }
             found.add(keep)
         }
+        extra.filter(::ok).forEach { if (it !in found) found.add(it) }
         return found.sortedBy { it.first.toLong() * it.second }
     }
 

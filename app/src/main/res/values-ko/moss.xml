@@ -1,0 +1,4 @@
+<resources>
+    <string name="kxxy_moss_v81">v81 융합 커널</string>
+    <string name="kxxy_moss_v81_hint">백본 가속이 필요합니다. 첫 이미지에서 정확도와 속도를 확인하고 오류가 발생하거나 빨라지지 않으면 기존 커널로 돌아갑니다.</string>
+</resources>

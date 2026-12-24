@@ -68,7 +68,7 @@ class ZImageGen(private val dir: File, val w: Int = 1024, val h: Int = 1024, pri
     private fun vec(name: String): FloatArray {
         val (sh, off) = shapes[name] ?: error("no $name"); val n = sh.fold(1) { a, b -> a * b }
         return java.io.RandomAccessFile(File(dir, "moss_aux.f16"), "r").use { f -> val b = ByteArray(n * 2); f.seek(off); f.readFully(b)
-            val bb = java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN); FloatArray(n) { android.util.Half.toFloat(bb.getShort(it * 2)) } }
+            modelFp16(b) }
     }
     private fun lin(name: String, x: FloatArray, m: Int): FloatArray {
         val (sh, off) = shapes["$name.weight"] ?: error("no $name.weight")
@@ -84,7 +84,7 @@ class ZImageGen(private val dir: File, val w: Int = 1024, val h: Int = 1024, pri
     private val outers = HashMap<String, List<Triple<FloatArray, FloatArray, Float>>>()
     private fun outer(name: String) = outers.getOrPut(name) {
         val set = loraSet ?: return@getOrPut emptyList()
-        fun f16(f: File): FloatArray { val bb = java.nio.ByteBuffer.wrap(f.readBytes()).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer(); return FloatArray(bb.limit()) { android.util.Half.toFloat(bb.get(it)) } }
+        fun f16(f: File) = modelFp16(f.readBytes())
         set.readLines().mapNotNull { l -> val p = l.split('\t'); val d = File(p[0]); val a = File(d, "outer.$name.A.f16"); val b = File(d, "outer.$name.B.f16")
             if (a.isFile && b.isFile) Triple(f16(a), f16(b), p.getOrNull(1)?.toFloatOrNull() ?: 1f) else null }
     }

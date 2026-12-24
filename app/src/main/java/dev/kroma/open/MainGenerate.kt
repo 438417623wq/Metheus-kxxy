@@ -41,6 +41,10 @@ import dev.kroma.open.MainActivity.Companion.modelName
 
 /* MainActivity: making pictures and videos, and what happens to them after */
 
+private val asyncImageSaver = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+    Thread(r, "kxxy-async-save").apply { isDaemon = true }
+}
+
 /** paint the inpaint mask over the start picture (at most 1024 a side; the mask is placed in the frame with the picture) */
 internal fun MainActivity.maskDialog() {
     val src = android.graphics.BitmapFactory.decodeFile(imgStart().absolutePath) ?: return
@@ -146,6 +150,7 @@ internal fun MainActivity.generate(jobs: List<Job>) {
     if (uiPreview) { status(tr(R.string.ui_preview_this_phone_cannot_run)); return }
     if (!hasAnyModel()) { status(tr(R.string.no_model_on_this_phone_yet_2)); return }
     val count = jobs.size
+    MossPrewarm.beforeGenerate(jobs.firstOrNull()?.takeIf { it.model == "moss" }?.prompt)
     running = true; stopRequested = false; graphView?.locked = true; Engine.abort(false)
     songs.pause()
     goBtn.text = tr(R.string.stop); extraBtns.forEach { it.isEnabled = false }; trashBtn?.isEnabled = false; buttons()
@@ -186,6 +191,7 @@ internal fun MainActivity.generate(jobs: List<Job>) {
                 if (bat in 1..14) { Logs.add("stopped: battery $bat%")
                     status(tr(R.string.battery_at_stopped_charge_the, bat)); break }
                 val (prompt0, steps, seedIn, w, h) = jobs[k]
+                val pictureStart = if (BuildConfig.MOSS_BENCH) GenStats.now() else 0L
                 // a prompt in Korean, Japanese, Chinese or Russian goes to the model in English (Translator: PLaMo), once a run,
                 // unless that is turned off in the settings
                 trSource = null; trText = null
@@ -194,12 +200,13 @@ internal fun MainActivity.generate(jobs: List<Job>) {
                 val negative = if (!Resident.enabled || model == "yue" || model == "zimage") "" else (apiTask?.tuning ?: Advanced.tuning(model)).negative
                 Resident.prepare(root, jobs[k], negative, translate)
                 val prompt = if (!translate) prompt0 else trDone.getOrPut(model to prompt0) {
-                    Resident.translation {
+                    val runTranslate = {
                         status(tr(R.string.translating_the_prompt_plamo))
                         val en = Translator.translate(this, root, prompt0, Logs::add)
                         val used = if (en != null && (model == "anima" || model == "sdxl")) TagSnap.snap(root, en, Logs::add) else en ?: prompt0
                         used to en
                     }
+                    if (model == "moss") Resident.mossTranslation(prompt0, runTranslate) else Resident.translation(runTranslate)
                 }.also { (_, en) -> if (en != null) { trSource = prompt0; trText = en } }.first
                 if (prompt !== prompt0) Safety.refuse(prompt, jobs[k].model)?.let { Logs.add("translated prompt refused by the filter"); status(it); break }
                 val seed = retrySeed ?: seedIn ?: (System.nanoTime() and 0x7FFFFFFFFFFFL)
@@ -213,7 +220,21 @@ internal fun MainActivity.generate(jobs: List<Job>) {
                     if (jobs[k].model == "klein" || jobs[k].model == "klein9") { if (makeKlein(root, qtok, prompt, steps, seed, w, h, k, count, tRun, jobs[k].loras, jobs[k].model)) made++; continue }
                     if (jobs[k].model == "zimage") { if (makeZImage(root, qtok, prompt, steps, seed, w, h, k, count, tRun, jobs[k].loras)) made++; continue }
                     if (jobs[k].model == "sdxl") { if (makeSdxl(root, prompt, steps, seed, w, h, k, count, tRun, jobs[k].loras)) made++; continue }
-                    if (jobs[k].model == "moss") { if (makeMoss(root, prompt, steps, seed, w, h, k, count, tRun, jobs[k].loras)) made++; continue }
+                    if (jobs[k].model == "moss") {
+                        val upcoming = buildList {
+                            for (j in (k + 1) until count) {
+                                if (jobs[j].model == "moss" && jobs[j].prompt != prompt0) add(jobs[j].prompt)
+                                if (size >= 3) break
+                            }
+                            if (size < 3 && apiTask?.ticket != null) {
+                                for (qp in LocalApi.peekQueuedPrompts(3 - size)) {
+                                    val full = withFixed("moss", qp)
+                                    if (full != prompt0) add(full)
+                                }
+                            }
+                        }.distinct()
+                        if (makeMoss(root, prompt, steps, seed, w, h, k, count, tRun, jobs[k].loras, pictureStart, upcoming, jobs[k].fixed)) made++; continue
+                    }
                     val anima = jobs[k].model == "anima"
                     val sel = jobs[k].loras.mapNotNull { (n, p) -> File(root, "lora/${jobs[k].model}/$n").takeIf { it.isDirectory }?.let { it to p } }
                     // one goes in as it is; several are first put side by side in one folder, their strengths folded in
@@ -336,7 +357,7 @@ internal fun MainActivity.generate(jobs: List<Job>) {
             Logs.add("ERROR ${e.stackTraceToString().take(3000)}")
             status(tr(R.string.error) + (e.message ?: e.javaClass.simpleName) + tr(R.string.nsettings_send_the_log))
         } finally {
-            runJob = null; agKept?.close(); Engine.dropBaked(); Engine.vdecDrop(); Logs.diagEnd(); GenStats.stop()
+            runJob = null; agKept?.close(); Engine.dropBaked(); if (!Resident.enabled || !completed) Engine.vdecDrop(); Logs.diagEnd(); GenStats.stop()
             Engine.onWait = null; Engine.onBake = null
             Resident.finish(completed)
             // a picture asked for over the local API: answered (the picture, or why there is none: stopped, filtered, an error)
@@ -348,7 +369,7 @@ internal fun MainActivity.generate(jobs: List<Job>) {
             GenService.stop(this, if (made > 0) tr(if (prefs.getBoolean("auto_save", false)) R.string.picture_s_saved else R.string.picture_s_ready, made) else null)
             runOnUiThread { val then = afterRun; afterRun = null; if (made > 0 && !stopRequested) then?.let { ticker.post { it() } }
                 running = false; graphView?.let { if (it.active != "upscale") { it.active = null; it.progress = -1f; it.locked = false } }; goBtn.text = tr(R.string.generate); bar.visibility = View.INVISIBLE; lockTv.visibility = View.GONE; window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                buttons(); showMemory() }
+                buttons(); showMemory(); MossPrewarm.onGenerateFinished(this@generate) }
         }
     }
 }
@@ -376,7 +397,8 @@ internal fun MainActivity.makeKlein(root: File, qtok: QwenTok, prompt: String, s
         val negIds = if (tune.usesCfg) KleinGen.promptIds(qtok, tune.negative) else null; val negCtx = negIds?.let { ids0 -> Resident.vector("klein-negative") { g.context(File(b, "kte"), ids0) } }
         GenStats.record("encode", encodeStart, ids.size)
         Logs.add("  text ${ids.size} tokens · ${(System.currentTimeMillis() - t0) / 1000.0}s · " + ctx.let { c -> var bad = 0; var mx = 0f; for (v in c) { if (!v.isFinite()) bad++ else if (kotlin.math.abs(v) > mx) mx = kotlin.math.abs(v) }; "ctx max|x| %.2f · NaN/inf $bad of ${c.size}".format(mx) })
-        val preview = { x: FloatArray -> if (apiTask?.accelerated != true) runCatching { MossGen.preview(x, gh, gw) }.getOrNull()?.let { p -> runOnUiThread { img.setImageBitmap(p) }; graphView?.picture = p }; Unit }
+        val turboUi = Kxxy.mossTurboUi(prefs)
+        val preview = { x: FloatArray -> if (!turboUi && apiTask?.accelerated != true) runCatching { MossGen.preview(x, gh, gw) }.getOrNull()?.let { p -> runOnUiThread { img.setImageBitmap(p) }; graphView?.picture = p }; Unit }
         val nb = g.blocks; val total = steps * nb
         // the start pictures: references to edit (the prompt says what to change), or img2img's one start picture (the chip under it)
         // the reference pictures share about a megapixel (their tokens join the picture's in every attention)
@@ -543,7 +565,9 @@ internal fun MainActivity.makeSdxl(root: File, prompt: String, steps0: Int, seed
  * One MOSS-Image picture: moss_bundle/ holds engine/ (kconv's blocks; a converted fine-tune's in its place when one is chosen),
  * qte/ (the text encoder for the DSP), tok/, turbo8/ and turbo4/ (the turbo LoRAs), vae/. True when it was saved.
  */
-internal fun MainActivity.makeMoss(root: File, prompt: String, steps0: Int, seed: Long, w: Int, h: Int, k: Int, count: Int, tRun: Long, loras: List<Pair<String, Int>> = emptyList()): Boolean {
+internal fun MainActivity.makeMoss(root: File, prompt: String, steps0: Int, seed: Long, w: Int, h: Int, k: Int, count: Int, tRun: Long,
+                                   loras: List<Pair<String, Int>> = emptyList(), pictureStart: Long = GenStats.now(),
+                                   upcomingPrompts: List<String> = emptyList(), fixedPrefix: String = ""): Boolean {
     val b = File(root, "moss_bundle"); val eng = Custom.engineDir(root, "moss") ?: File(b, "engine")
     val gh = h / 16; val gw = w / 16; var t1 = 0L; var d1 = -1
     runOnUiThread { bar.progress = 0; bar.isIndeterminate = true }
@@ -557,15 +581,39 @@ internal fun MainActivity.makeMoss(root: File, prompt: String, steps0: Int, seed
     Logs.add("moss: ${if (turbo) turboDir.name + " · " else ""}${tune.sampler}/${tune.scheduler}, shift ${tune.shift}, cfg ${tune.cfg}")
     val pair = turboDir.takeIf { turbo && it.isDirectory }
     Resident.bindPrompt(prompt, tune.negative)
+    val fast = Kxxy.mossFast(prefs)
+    val requested = fast && prefs.getBoolean(Kxxy.MOSS_NATIVE, false)
+    val native = requested && MossBridge.ready
+    Logs.add("moss: native host " + when { native -> "on"; requested -> "fallback"; else -> "off" })
+    Logs.add("moss: host fusion " + if (fast) "on" else "off")
     val x0 = MossGen(eng) { Logs.add(it) }.use { g ->
+        g.fast = fast
+        g.nativeHost = native
+        val fullRes = Kxxy.mossFullRes(prefs)
+        g.fullMoss = native && (fullRes || (w == 512 && h == 512)) && prefs.getBoolean(Kxxy.MOSS_CORE, false)
+        g.fusionV81 = g.fullMoss && prefs.getBoolean(Kxxy.MOSS_V81, false)
+        g.autoBake = Kxxy.mossAutoBake(prefs)
+        g.int8Mode = Kxxy.mossInt8(prefs)
+        g.w4a8Mode = Kxxy.mossW4a8(prefs)
+        g.teaCache = Kxxy.mossTeaCache(prefs)
+        MossCore.allowV81Fast = Kxxy.mossV81Fast(prefs)
+        MossCore.allowV81Vae = Kxxy.mossV81Vae(prefs)
+        MossCore.allowV81Cache = Kxxy.mossV81Cache(prefs)
+        g.useQteRefine = Kxxy.mossQteRefine(prefs)
+        g.useQteRefineCache = Kxxy.mossQteRefineCache(prefs)
+        g.partialUnmap = Kxxy.mossPartialUnmap(prefs)
+        g.pipelinePrefetch = Kxxy.mossPipeline(prefs)
+        Logs.add("moss core: requested=" + g.fullMoss + " resident=" + Resident.enabled)
         // the turbo's pair first, the user's own after it
         val mine = loras.mapNotNull { (n, p) -> File(root, "lora/moss/$n").takeIf { it.isDirectory }?.let { it to p / 100f } }
         val set = listOfNotNull(pair?.let { it to 1f }) + mine
         if (set.isNotEmpty()) g.loraSet = LoraSet.write(File(b, ".set.txt"), set)
         if (mine.isNotEmpty()) Logs.add("lora " + mine.joinToString(", ") { "${it.first.name} ${(it.second * 100).toInt()}" })
-        val preview = { x: FloatArray -> if (apiTask?.accelerated != true) runCatching { MossGen.preview(x, gh, gw) }.getOrNull()?.let { p -> runOnUiThread { img.setImageBitmap(p) }; graphView?.picture = p }; Unit }
-        // onStep gives (step, blocks done in it): the bar moves with every block
+        val turboUi = Kxxy.mossTurboUi(prefs)
+        val preview = { x: FloatArray -> if (!turboUi && apiTask?.accelerated != true) runCatching { MossGen.preview(x, gh, gw) }.getOrNull()?.let { p -> runOnUiThread { img.setImageBitmap(p) }; graphView?.picture = p }; Unit }
+        // A slower poll can skip exact multiples of eight; notify on crossing instead.
         val nb = 42; val total = steps * nb
+        var lastNotification = -1
         val onStep = { i: Int, u: Int ->
             stepNow = i; stepsNow = steps; apiTask?.ticket?.progress("drawing", i + 1, steps)
             val done = i * nb + u
@@ -573,25 +621,112 @@ internal fun MainActivity.makeMoss(root: File, prompt: String, steps0: Int, seed
             val left = if (d1 >= 0 && done > d1) (System.currentTimeMillis() - t1) * (total - done) / (done - d1) / 1000 else 0L
             val line = (if (count > 1) tr(R.string.picture, k + 1, count) else "") + tr(R.string.step_about_left, i + 1, steps, done * 100 / total, leftStr(left))
             if (!stopRequested) status(line)
-            runOnUiThread { bar.setProgress(done * 100, true) }
-            if (u % 8 == 0 || u == nb) GenService.update(this, line, done, total)
+            runOnUiThread { bar.setProgress(done * 100, !native) }
+            if (if (native) done / 8 != lastNotification || done == total else u % 8 == 0 || u == nb) {
+                lastNotification = done / 8
+                GenService.update(this, line, done, total)
+            }
         }
-        val tok = File(b, "tok"); val qte = File(b, "qte")
+        val tok = File(b, "tok")
+        val qteBase = MossQte.resolveDir(b, Kxxy.mossQteQ4(prefs))
+        val qte = if (Kxxy.mossQteW5A8(prefs)) MossQte.prepareW5A8(qteBase, b) { Logs.add(it) } ?: qteBase else qteBase
+        val fastQte = Kxxy.mossQte(prefs)
+        val benchmark = seed == 12345L && w == 512 && h == 512 && steps == 4 && tune.sampler == "uni_pc" &&
+            tune.scheduler == "normal" && tune.cfg == 1.0 && tune.shift == 5.0
+        MossPerf.record(MossPerf.Event.START, if (g.fullMoss) 1 else 0, if (g.fusionV81) 1 else 0,
+            if (qte.name == "qte_q4") 4 else if (qte.name == "qte_w5a8") 5 else 8, if (benchmark) 1 else 0, steps.toLong(), if (turboUi) 1 else 0,
+            if (Resident.enabled) 1 else 0, if (set.singleOrNull()?.second == 1f) 1 else 0)
+        if (BuildConfig.MOSS_BENCH) MossPerf.record(MossPerf.Event.CONFIG,
+            if (seed == 12345L) 1 else 0, if (tune.sampler == "uni_pc") 1 else 0,
+            if (tune.scheduler == "normal") 1 else 0, if (tune.shift == 5.0) 1 else 0,
+            if (tune.cfg == 1.0) 1 else 0, if (w == 512 && h == 512) 1 else 0)
         val encodeStart = GenStats.now()
-        fun encode(text: String, field: String) = Resident.features(field) {
-            val (hidden, tokens) = MossText.hidden(qte, MossText.ids(tok, text), Logs::add)
-            Features(hidden, tokens)
+        var textCacheHit = true
+        val allowQtePrefix = Kxxy.mossQtePrefix(prefs)
+        val allowQteBatch = Kxxy.mossQteBatch(prefs)
+        val allowPipeline = Kxxy.mossPipeline(prefs)
+        val prefixHint = if (allowQtePrefix && fixedPrefix.isNotBlank()) MossText.prefixTokenCount(tok, fixedPrefix) else 0
+        val autoTrans = apiTask?.translate ?: prefs.getBoolean("auto_translate", true)
+        val plamoRev = if (autoTrans && upcomingPrompts.isNotEmpty()) revision(File(root, "plamo")) else ""
+        fun resolveUpcoming(raw: String): String? {
+            val needTr = autoTrans && Translator.lang(raw) != null
+            if (!needTr) return raw
+            return Resident.getMossTranslation(plamoRev, raw)
         }
-        val (hid, t) = encode(prompt, "moss")
-        val neg = if (tune.usesCfg) encode(tune.negative, "moss-negative") else null
+        fun encode(text: String, field: String): Pair<Features, String> {
+            val ids = MossText.ids(tok, text)
+            val cacheKey = MossText.qteCacheKey(qte, ids, fastQte)
+            val feat = Resident.mossTextFeature(cacheKey, field) {
+                textCacheHit = false
+                // When queued prompts are already waiting and translated, batch-encode them in one
+                // QTE weight pass so the 3.89 GB weight stream is amortized across A, B, C.
+                val extra = if (allowQteBatch && field == "moss" && Resident.enabled && upcomingPrompts.isNotEmpty()) {
+                    upcomingPrompts.mapNotNull { raw ->
+                        val resolved = resolveUpcoming(raw) ?: return@mapNotNull null
+                        val eIds = MossText.ids(tok, resolved)
+                        val eKey = MossText.qteCacheKey(qte, eIds, fastQte)
+                        if (eKey == cacheKey || Resident.hasMossTextFeature(eKey)) null else eKey to eIds
+                    }.take(3)
+                } else emptyList()
+                if (extra.isNotEmpty()) {
+                    val allIds = listOf(ids) + extra.map { it.second }
+                    val batched = MossQte.encodeBatch(qte, allIds, Logs::add)
+                    if (batched != null && batched.size == allIds.size) {
+                        for (idx in extra.indices) {
+                            val (eKey, eIds) = extra[idx]
+                            Resident.putMossTextFeature(eKey, Features(batched[idx + 1], eIds.size))
+                        }
+                        return@mossTextFeature Features(batched[0], ids.size)
+                    }
+                }
+                val limit = if (fast && field == "moss" && Resident.canPrefetch() && !stopRequested)
+                    MossFast.budget(availMb()) else 0L
+                val (hidden, tokens) = MossFast.duringEncoding(eng, set.map { it.first }, limit, { stopRequested }) {
+                    MossText.hidden(
+                        qte, ids, Logs::add,
+                        fastQte = fastQte,
+                        prefixHint = if (field == "moss") prefixHint else 0,
+                        allowPrefixCache = allowQtePrefix && field == "moss"
+                    )
+                }
+                Features(hidden, tokens)
+            }
+            return feat to cacheKey
+        }
+        val (posFeat, posKey) = encode(prompt, "moss")
+        val negPair = if (tune.usesCfg) encode(tune.negative, "moss-negative") else null
+        val hid = posFeat.data; val t = posFeat.tokens
         GenStats.record("encode", encodeStart, t)
-        g.generateFlow(hid, t, neg?.data, neg?.tokens ?: 0, gh, gw, seed, Sched.forSampler(tune.sampler, steps, tune.shift, tune.scheduler), tune.sampler,
-            tune.cfg.toFloat(), { stopRequested }, preview, onStep)
+        MossPerf.record(MossPerf.Event.TEXT, GenStats.now() - encodeStart, if (textCacheHit) 1 else 0)
+        // Overlap CPU-only translation of upcoming queued prompts while DSP runs 4-step DiT (~5.2s).
+        if (allowPipeline && autoTrans && plamoRev.isNotEmpty() && upcomingPrompts.isNotEmpty() && Resident.enabled) {
+            val toTranslate = upcomingPrompts.filter { Translator.lang(it) != null && !Resident.hasMossTranslation(plamoRev, it) }
+            if (toTranslate.isNotEmpty()) {
+                thread(name = "moss-ahead-tr", isDaemon = true) {
+                    runCatching {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                        for (raw in toTranslate) {
+                            if (stopRequested) break
+                            val en = Translator.translate(this@makeMoss, root, raw) { /* quiet ahead */ }
+                            if (en != null) Resident.putMossTranslation(plamoRev, raw, en)
+                        }
+                    }
+                }
+            }
+        }
+        g.generateFlow(hid, t, negPair?.first?.data, negPair?.first?.tokens ?: 0, gh, gw, seed, Sched.forSampler(tune.sampler, steps, tune.shift, tune.scheduler), tune.sampler,
+            tune.cfg.toFloat(), { stopRequested }, preview, onStep,
+            refineKey = MossText.refineCacheKey(eng, posKey),
+            negRefineKey = negPair?.second?.let { MossText.refineCacheKey(eng, it) },
+            coarseStep = Kxxy.mossCoarseStep(prefs))
     }
     if (stopRequested) { status(tr(R.string.stopped)); return false }
+    // Same-seed comparison of denoised latents, never log the actual tensor.
+    if (native && w == 512 && h == 512) Logs.add("moss: latent checksum " + x0.contentHashCode().toUInt().toString(16))
     apiTask?.ticket?.progress("decoding"); status(tr(R.string.decoding))
     val tVae = GenStats.now()
     val bmp = MossGen.decode(x0, gh, gw, File(b, "vae")).also { GenStats.record("vae", tVae); Logs.add("  vae ${GenStats.now() - tVae}ms") }
+    val vaeMs = GenStats.now() - tVae
     val meta = org.json.JSONObject().apply {
         put("model", modelName(chip!!, "moss", weightFmt("moss"))); put("app", BuildConfig.APP_NAME); put("ai_generated", true)
         put("prompt", prompt); put("seed", seed); put("steps", steps); put("width", w); put("height", h)
@@ -601,6 +736,8 @@ internal fun MainActivity.makeMoss(root: File, prompt: String, steps0: Int, seed
         Advanced.custom("moss").takeIf { Custom.isFineTune(root, "moss") }?.let { put("finetune", it) }
     }.toString()
     if (!deliver(bmp, prompt, "kroma_$seed", meta, "moss")) return false
+    if (BuildConfig.MOSS_BENCH) MossPerf.record(MossPerf.Event.DONE,
+        System.currentTimeMillis() - tRun, vaeMs, x0.contentHashCode().toLong(), GenStats.now() - pictureStart)
     Logs.add("done in ${hhmm1(System.currentTimeMillis() - tRun)}")
     status(pictureDone(tRun, seed))
     return true
@@ -691,7 +828,7 @@ internal fun MainActivity.deliver(bmp: Bitmap, prompt: String, name: String, met
     val meta = runCatching { org.json.JSONObject(meta1).apply { put("model_id", model); if (optString("finetune").isNotEmpty()) put("model", ModelKind.family(model))
         GenStats.take(this@deliver)?.let { put("gen", it) }
         put("generated_at", System.currentTimeMillis())
-        put("source", when { apiTask?.ticket != null -> "tavern"; apiTask != null -> "api"; else -> "ui" })
+        put("source", when { apiTask?.chat == true -> "chat"; apiTask?.ticket != null -> "tavern"; apiTask != null -> "api"; else -> "ui" })
         (runJob?.fixed ?: fixedPrompt(model)).takeIf { it.isNotEmpty() }?.let { put("fixed_prompt", it) }
         (runJob?.loras ?: loraList(model)).takeIf { it.isNotEmpty() }?.let { l -> put("loras", org.json.JSONArray().also { a -> l.forEach { (n, p) -> a.put(org.json.JSONObject().put("name", n).put("pct", p)) } }) } }.toString() }.getOrDefault(meta1)
     // an adult who turned adult content on, and a prompt with no word for a minor: the picture is shown whatever the classifier says,
@@ -711,7 +848,7 @@ internal fun MainActivity.deliver(bmp: Bitmap, prompt: String, name: String, met
             Logs.add("picture blurred by the filter")
             runOnUiThread { img.setImageBitmap(Safety.blur(bmp)); lastBitmap = null; lastFile = null; buttons() }
             // kept in memory only, so that an adult who turns the setting on now gets this picture rather than a blank
-            blurred = Triple(bmp, name, meta)
+            blurred = Triple(bmp, if (apiTask?.chat == true) "chat_$name" else name, meta)
             // the edition without the setting does not point at one
             val can = BuildConfig.ADULT_OPTION
             status(tr(R.string.picture_blurred_adult, p, Safety.THRESHOLD) + (if (can) tr(R.string.adult_setting_can_turn_off) else "") + tr(R.string.classifier_can_be_wrong) + Safety.adultBasis(model))
@@ -724,7 +861,23 @@ internal fun MainActivity.deliver(bmp: Bitmap, prompt: String, name: String, met
     val automatic = options.automatic(external = request != null && request.ticket == null, graphUpscale = afterRun != null) {
         chip?.let { models.has("upscale", it) } == true
     }
-    val outputName = request?.ticket?.let { name + "_" + it.id } ?: name
+    val outputName = (if (request?.chat == true) "chat_" else "") + (request?.ticket?.let { name + "_" + it.id } ?: name)
+    if (request == null && !automatic && afterRun == null && Kxxy.mossTurboUi(prefs)) {
+        // Show finished bitmap immediately and compress/save PNG asynchronously.
+        blurred = null
+        runOnUiThread { img.setImageBitmap(bmp); lastBitmap = bmp; lastMeta = meta }
+        graphView?.let { it.picture = bmp; it.active = null; it.progress = -1f }
+        asyncImageSaver.execute {
+            runCatching {
+                val file = keep(bmp, outputName, meta)
+                runOnUiThread {
+                    if (lastBitmap === bmp) lastFile = file
+                    addShot(file, meta)
+                }
+            }.onFailure { Logs.add("async PNG save failed: ${it.message}") }
+        }
+        return true
+    }
     var upscaleMs = 0L
     val (picture, f) = options.finish(bmp, automatic, { stopRequested },
         enlarge = { src ->
@@ -859,7 +1012,7 @@ internal fun MainActivity.saveShown() {
 }
 
 /** Keep each file pending until its copy has been published. Cancel finishes the current file. */
-private fun MainActivity.exportPictures(files: List<File>, destination: Uri? = null) {
+internal fun MainActivity.exportPictures(files: List<File>, destination: Uri? = null, onFinished: (() -> Unit)? = null) {
     if (files.isEmpty() || running || exporting) return
     exporting = true
     val cancel = java.util.concurrent.atomic.AtomicBoolean()
@@ -893,6 +1046,7 @@ private fun MainActivity.exportPictures(files: List<File>, destination: Uri? = n
                 exporting = false
                 if (!isDestroyed) {
                     dialog.dismiss(); buttons()
+                    onFinished?.invoke()
                     status(if (done == 0 && !cancel.get()) tr(R.string.save_failed)
                            else if (destination != null) tr(R.string.saved_to_file) else savedMsg(done))
                 }

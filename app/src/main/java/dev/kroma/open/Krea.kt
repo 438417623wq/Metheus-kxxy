@@ -50,6 +50,7 @@ class KreaGen(
     // the sequence: the bundle's T text rows + its image budget (spare image rows carry extra text); a picture past the budget
     // (above 1024 x 1024, sizeCap) runs T + its own rows, rounded as the engine wants them, with no spare rows
     private val L = if (NI <= budget) T + budget else MossGen.rows(T + NI)
+    internal val drawingRows get() = L
     private val D = 6144
     // Text is not tied to the T text rows: every row is fed its own RoPE and key mask, and text sits at position 0 like a spare image
     // slot does, so the image rows this picture's shape leaves unused can carry more text (none at 1:1, 144 at 2:3).

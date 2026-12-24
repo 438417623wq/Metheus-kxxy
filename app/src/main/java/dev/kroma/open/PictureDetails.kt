@@ -82,6 +82,7 @@ internal fun pictureDetails(meta: String?): PictureDetails {
     val source = when (str("source")) {
         "ui" -> tr(R.string.details_ui)
         "tavern" -> tr(R.string.details_tavern)
+        "chat" -> tr(R.string.chat)
         "api" -> "API"
         else -> null
     }
@@ -89,12 +90,15 @@ internal fun pictureDetails(meta: String?): PictureDetails {
         source?.let { tr(R.string.details_source) + "  " + it }).joinToString("     "))
     m.optJSONObject("gen")?.let { g ->
         val stages = buildList {
-            fun stage(key: String, label: String) {
-                g.optLong(key, -1).takeIf { it >= 0 }?.let { add("$label " + seconds(it/1000.0)) }
+            fun stage(key: String, label: String, tagKey: String? = null) {
+                g.optLong(key, -1).takeIf { it >= 0 }?.let {
+                    val tag = tagKey?.let { tk -> g.optString(tk, "").takeIf { s -> s.isNotEmpty() } }
+                    add("$label " + seconds(it/1000.0) + if (tag != null) " ($tag)" else "")
+                }
             }
             stage("encode_ms", tr(R.string.details_encode))
             g.optInt("tokens", -1).takeIf { it >= 0 }?.let { add("$it tokens") }
-            stage("refiner_ms", "Refiner"); stage("dit_ms", "DiT"); stage("unet_ms", "UNet"); stage("vae_ms", "VAE")
+            stage("refiner_ms", "Refiner"); stage("dit_ms", "DiT", "dit_tag"); stage("unet_ms", "UNet"); stage("vae_ms", "VAE")
         }
         val total = g.optDouble("seconds").takeIf { it.isFinite() && it >= 0 }?.let { tr(R.string.details_total) + " " + seconds(it) }
         val prefix = if (stages.isEmpty()) "" else tr(R.string.details_stages) + "  "

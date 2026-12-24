@@ -103,6 +103,85 @@ class ResidentIntegrationTest {
     private fun take(set: File? = null, create: () -> AutoCloseable = { Handle() }) =
         Resident.open("k2", root, 1280, 0, 0, set, create)!!
 
+    @Test fun littleEndianFp16DecodesEveryPatternIncludingSignedZeros() {
+        val words = java.nio.ByteBuffer.allocate(2 * 65536).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0..65535) words.putShort(i.toShort())
+        val result = modelFp16(words.array())
+        assertEquals(65536, result.size)
+        for (i in result.indices) {
+            val sign = if (i and 0x8000 == 0) 1f else -1f
+            val exp = (i shr 10) and 31
+            val frac = i and 1023
+            val magnitude = when {
+                exp == 0 -> Math.scalb(frac.toFloat(), -24)
+                exp < 31 -> Math.scalb((1024 + frac).toFloat(), exp - 25)
+                frac == 0 -> Float.POSITIVE_INFINITY
+                else -> Float.NaN
+            }
+            assertEquals((sign * magnitude).toBits(), result[i].toBits())
+        }
+    }
+
+    @Test fun mossAccelerationFollowsMasterAndRemembersItsOwnSwitch() {
+        val panel = host.kxxySettings(View(host)) {}
+        val fast = panel.all().filterIsInstance<Switch>().single { it.text == "MOSS 加速" }
+        val native = panel.all().filterIsInstance<Switch>().single { it.text == "MOSS 原生加速" }
+        val core = panel.all().filterIsInstance<Switch>().single { it.text == "MOSS 主干加速" }
+        val fusion = panel.all().filterIsInstance<Switch>().single { it.text == "v81 融合内核" }
+        val q4 = panel.all().filterIsInstance<Switch>().single { it.text == "Q4 文本编码副本" }
+        val qte = panel.all().filterIsInstance<Switch>().single { it.text == "文本编码加速" }
+        val pre = panel.all().filterIsInstance<Switch>().single { it.text == "提示词预加速" }
+        assertTrue(qte.isChecked); assertFalse(pre.isChecked)
+        assertFalse(core.isEnabled); assertFalse(core.isChecked)
+        assertFalse(fusion.isEnabled); assertFalse(fusion.isChecked)
+        assertFalse(q4.isChecked); q4.performClick(); assertTrue(Kxxy.mossQteQ4(host.prefs))
+        assertFalse(native.isChecked); assertTrue(native.isEnabled)
+        native.performClick(); assertTrue(host.prefs.getBoolean(Kxxy.MOSS_NATIVE, false))
+        assertTrue(core.isEnabled); core.performClick(); assertTrue(host.prefs.getBoolean(Kxxy.MOSS_CORE, false))
+        assertTrue(fusion.isEnabled); fusion.performClick(); assertTrue(host.prefs.getBoolean(Kxxy.MOSS_V81, false))
+        core.performClick(); assertFalse(fusion.isEnabled)
+        core.performClick(); assertTrue(fusion.isEnabled); assertTrue(fusion.isChecked)
+        assertTrue(fast.isChecked); assertTrue(Kxxy.mossFast(host.prefs))
+        fast.performClick(); assertFalse(Kxxy.mossFast(host.prefs))
+        assertFalse(native.isEnabled); assertFalse(core.isEnabled)
+        assertFalse(fusion.isEnabled)
+        fast.performClick(); assertTrue(Kxxy.mossFast(host.prefs))
+        assertTrue(native.isEnabled); assertTrue(native.isChecked)
+        assertTrue(core.isEnabled); assertTrue(core.isChecked)
+        assertTrue(fusion.isEnabled); assertTrue(fusion.isChecked)
+        native.performClick(); assertFalse(host.prefs.getBoolean(Kxxy.MOSS_NATIVE, true))
+        assertFalse(core.isEnabled)
+        assertFalse(fusion.isEnabled)
+        host.prefs.edit().putBoolean(Kxxy.ENABLED, false).apply()
+        assertFalse(Kxxy.mossFast(host.prefs))
+        assertFalse(Kxxy.mossQteQ4(host.prefs))
+    }
+
+    @Test fun mossModulationCacheTracksScheduleModelAndUserPreference() = worker {
+        var calls = 0
+        fun get(time: Float) = Resident.mossModulations(time) {
+            calls++
+            floatArrayOf(it) to floatArrayOf(-it)
+        }
+        begin()
+        val a = get(1000f)
+        Resident.finish(true)
+        begin(job.copy(seed = 55L))
+        val b = get(1000f)
+        assertSame(a.first, b.first); assertSame(a.second, b.second)
+        assertNotSame(b.first, get(999.99f).first)
+        assertEquals(2, calls)
+        Resident.finish(true)
+        root.resolve("moss_bundle/engine").apply { mkdirs() }.resolve("moss_aux.f16").writeBytes(byteArrayOf(1))
+        begin()
+        assertNotSame(a.first, get(1000f).first)
+        Resident.finish(true)
+        host.prefs.edit().putBoolean(ResidentOptions.CACHE, false).apply()
+        begin()
+        assertNotSame(get(1000f).first, get(1000f).first)
+        Resident.finish(true)
+    }
+
     @Test fun switchesDurationAndMasterWorkInChinese() {
         host.prefs.edit().clear().apply()
         assertEquals(ResidentOptions(false, true, 10), ResidentOptions.read(host.prefs))
@@ -204,6 +283,32 @@ class ResidentIntegrationTest {
         Resident.bindPrompt("different", "negative")
         assertEquals(9f, Resident.vector("moss") { floatArrayOf(9f) }.single())
         Resident.finish(false)
+    }
+    @Test fun decoupledMossCachesSurvivePromptChangeAndPrewarmNeverEvicts() = worker {
+        begin(); val h = take() as Handle
+        var modCalls = 0
+        val m1 = Resident.mossModulations(500f) { modCalls++; floatArrayOf(it) to floatArrayOf(-it) }
+        var qteCalls = 0
+        val f1 = Resident.mossTextFeature("qte|v1|1,2,3", "moss") { qteCalls++; Features(floatArrayOf(7f), 3) }
+        Resident.park(h); Resident.finish(true)
+
+        // Different prompt & resolution still reuse time modulations and matching token feature.
+        begin(job.copy(prompt = "海洋", w = 768, h = 768))
+        val m2 = Resident.mossModulations(500f) { modCalls++; floatArrayOf(it) to floatArrayOf(-it) }
+        val f2 = Resident.mossTextFeature("qte|v1|1,2,3", "moss") { qteCalls++; Features(floatArrayOf(9f), 3) }
+        assertSame(m1.first, m2.first); assertEquals(1, modCalls)
+        assertSame(f1.data, f2.data); assertEquals(1, qteCalls)
+        Resident.park(take()); Resident.finish(true)
+
+        // Prewarm must never evict parked engine even if auxiliary DSP fails.
+        Resident.withoutEvict {
+            assertFalse(Resident.makeRoom())
+        }
+        assertEquals(0, h.closes)
+        Resident.putMossPrewarm(host, ResidentOptions(true, true, 10), "qte|v1|4,5", Features(floatArrayOf(11f), 2))
+        assertTrue(Resident.hasMossTextFeature("qte|v1|4,5"))
+        Resident.mossModeChanged()
+        // Wait for queued mossModeChanged task on next worker round.
     }
     @Test fun expiryAndAlwaysRespectLastRun() = worker {
         begin(); val old = take() as Handle; Resident.park(old); Resident.finish(true)

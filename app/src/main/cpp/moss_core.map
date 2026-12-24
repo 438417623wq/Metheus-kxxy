@@ -1,0 +1,4 @@
+{
+  global: Java_dev_kroma_open_MossCore_*;
+  local: *;
+};

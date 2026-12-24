@@ -1,0 +1,4 @@
+<resources>
+    <string name="chat">对话</string>
+    <string name="chat_hint">开启后，可从首页相册旁进入对话。关闭后保留本地模型和聊天记录。</string>
+</resources>

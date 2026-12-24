@@ -4,7 +4,16 @@ import org.json.JSONObject
 import java.io.File
 
 /** An id belongs to one drawing. A disconnected observer never owns the drawing. */
-internal class TavernTicket(val id: String, val prompt: String) {
+internal class TavernTicket(
+    val id: String,
+    val prompt: String,
+    val width: Int = 0,
+    val height: Int = 0,
+    val seedParam: Long? = null,
+    val steps: Int = 0,
+    val model: String = "",
+    val loras: List<Pair<String, Int>>? = null
+) {
     private val signal = Object()
     @Volatile var state = "queued"; private set
     private var revision = 0L
@@ -12,8 +21,8 @@ internal class TavernTicket(val id: String, val prompt: String) {
     private var total = 0
     private var message = ""
     private var seed = ""
-    private var width = 0
-    private var height = 0
+    private var outWidth = 0
+    private var outHeight = 0
     @Volatile var file: File? = null; private set
     val done get() = state in terminal
     val cancelled get() = state == "cancelled"
@@ -24,7 +33,7 @@ internal class TavernTicket(val id: String, val prompt: String) {
     }
     fun finish(result: File?, error: String?, actualSeed: Long, w: Int, h: Int) = synchronized(signal) {
         if (done) return@synchronized
-        file = result; message = error.orEmpty(); seed = actualSeed.toString(); width = w; height = h
+        file = result; message = error.orEmpty(); seed = actualSeed.toString(); outWidth = w; outHeight = h
         progress(when { error == "stopped" -> "cancelled"; result == null || error != null -> "failed"; else -> "done" })
     }
     // Wait for real changes, with a heartbeat so a suspended browser can reconnect.
@@ -32,7 +41,7 @@ internal class TavernTicket(val id: String, val prompt: String) {
         if (!done && after == revision) signal.wait(10000)
         JSONObject().put("id", id).put("state", state).put("revision", revision)
             .put("step", current).put("total", total).put("error", message)
-            .put("width", width).put("height", height).put("seed", seed)
+            .put("width", outWidth).put("height", outHeight).put("seed", seed)
     }
     companion object {
         val terminal = setOf("done", "failed", "cancelled")
@@ -47,11 +56,22 @@ internal class TavernQueue(private val run: (TavernTicket) -> Unit) {
     private var worker = false
     private var current: TavernTicket? = null
     @Synchronized fun find(id: String) = tickets[id]
-    @Synchronized fun submit(id: String, prompt: String): TavernTicket? {
+    @Synchronized fun peekQueued(limit: Int = 3): List<String> =
+        waiting.asSequence().filter { it.state == "queued" }.take(limit).map { it.prompt }.toList()
+    @Synchronized fun submit(
+        id: String,
+        prompt: String,
+        width: Int = 0,
+        height: Int = 0,
+        seed: Long? = null,
+        steps: Int = 0,
+        model: String = "",
+        loras: List<Pair<String, Int>>? = null
+    ): TavernTicket? {
         tickets[id]?.let { return it }
         if (waiting.size >= 32) return null
         while (tickets.size >= 128) tickets.remove(tickets.values.first { it.done }.id)
-        val ticket = TavernTicket(id, prompt)
+        val ticket = TavernTicket(id, prompt, width, height, seed, steps, model, loras)
         tickets[id] = ticket; waiting.add(ticket); kick()
         return ticket
     }

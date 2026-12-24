@@ -1,0 +1,4 @@
+<resources>
+    <string name="kxxy_moss_v81">Noyau fusionné v81</string>
+    <string name="kxxy_moss_v81_hint">Nécessite l’accélération du réseau principal. La première image sert à vérifier la précision et la vitesse. En cas d’erreur ou sans gain de vitesse, le noyau d’origine est réutilisé.</string>
+</resources>

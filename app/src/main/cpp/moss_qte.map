@@ -1,0 +1,6 @@
+{
+  global:
+    Java_dev_kroma_open_MossQte_*;
+  local:
+    *;
+};

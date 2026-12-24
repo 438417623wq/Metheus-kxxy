@@ -7,6 +7,12 @@ app/src/main/jniLibs/
 *.log
 app/src/debug/
 
+# Local model weights and workspace-only notes; do not publish these files.
+/模型/
+*.gguf
+*.safetensors
+/.workbuddy/
+
 __pycache__/
 
 # the release key and its passwords

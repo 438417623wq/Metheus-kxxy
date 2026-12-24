@@ -1,0 +1,800 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Metheus kxxy · 对话 App UI 方案 v2（发送即出图 + 左下配置坞）</title>
+<style>
+  :root{
+    --page-bg:#0b1024;
+    --page-ink:#f4f6ff;
+    --page-muted:#a9b3d6;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{margin:0;padding:0;}
+  body{
+    background:radial-gradient(1200px 600px at 50% -10%, #1c2750 0%, var(--page-bg) 60%) fixed;
+    color:var(--page-ink);
+    font-family: "PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,sans-serif;
+    min-height:100vh;
+  }
+  .wrap{max-width:1260px;margin:0 auto;padding:26px 20px 60px;}
+  .head{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:14px;}
+  .head h1{font-size:22px;margin:0;letter-spacing:.5px;}
+  .head p{margin:4px 0 0;color:var(--page-muted);font-size:13px;}
+  .grow{flex:1;}
+  .theme-btn{
+    cursor:pointer;border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);
+    color:#f4f6ff;border-radius:999px;padding:8px 16px;font-size:13px;font-weight:600;
+  }
+  .theme-btn:hover{background:rgba(255,255,255,.14);}
+  .note-card{
+    display:grid;grid-template-columns:1fr 1fr;gap:14px;
+    background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:18px;
+    padding:14px 18px;margin-bottom:26px;
+  }
+  .note-card h3{margin:0 0 6px;font-size:13px;color:#cfd8ff;letter-spacing:.5px;}
+  .note-card p{margin:0;font-size:12.5px;line-height:1.7;color:#b9c3e6;}
+  .note-card b{color:#fff;}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:34px 20px;justify-items:center;}
+  .cell{display:flex;flex-direction:column;align-items:center;gap:10px;}
+  .caption{font-size:12.5px;color:var(--page-muted);text-align:center;line-height:1.6;max-width:340px;}
+  .caption b{color:#e8ecff;font-weight:600;margin-right:6px;}
+
+  /* ---------- phone frame ---------- */
+  .phone{
+    position:relative;width:340px;height:760px;flex:none;border-radius:38px;overflow:hidden;
+    background:#0d1330;
+    box-shadow:0 0 0 8px #10162e, 0 0 0 9.5px rgba(255,255,255,.14), 0 26px 60px rgba(0,0,0,.55);
+    --ink:#f8f9ff; --muted:#d5ddfa; --faint:rgba(213,221,250,.55); --ok:#5fe0a8;
+    --glass:linear-gradient(135deg, rgba(88,102,145,.62), rgba(38,49,83,.56) 55%, rgba(51,67,104,.68));
+    --glass-border:rgba(255,255,255,.30);
+    --veil:rgba(8,18,50,.60);
+    --field:rgba(255,255,255,.08);
+    --sheet:linear-gradient(165deg,#323c5b 0%,#232c48 45%,#1c2540 100%);
+    --sheet-border:rgba(255,255,255,.22);
+    --chip:rgba(255,255,255,.09);
+    --chip-border:rgba(255,255,255,.20);
+    --on:#29bb79;
+    --track:rgba(255,255,255,.16);
+    --shadow:0 6px 22px rgba(4,10,30,.35);
+  }
+  .phone.light{
+    background:#eef3ff;
+    --ink:#17203e; --muted:#455675; --faint:rgba(69,86,117,.62); --ok:#0a8f5b;
+    --glass:linear-gradient(135deg, rgba(255,255,255,.86), rgba(255,255,255,.56) 55%, rgba(255,255,255,.68));
+    --glass-border:rgba(255,255,255,.95);
+    --veil:rgba(238,243,255,.18);
+    --field:rgba(255,255,255,.60);
+    --sheet:linear-gradient(165deg,#f8fbff 0%,#eef1fd 50%,#e4e7fc 100%);
+    --sheet-border:rgba(255,255,255,.95);
+    --chip:rgba(23,32,62,.07);
+    --chip-border:rgba(23,32,62,.12);
+    --track:rgba(23,32,62,.14);
+    --shadow:0 6px 22px rgba(60,80,150,.16);
+  }
+  .scenery{position:absolute;inset:0;z-index:0;overflow:hidden;}
+  .scenery svg{width:100%;height:100%;display:block;}
+  .veil{position:absolute;inset:0;z-index:1;background:var(--veil);pointer-events:none;}
+  .screen{position:relative;z-index:2;height:100%;display:flex;flex-direction:column;color:var(--ink);}
+
+  /* ---------- common bits ---------- */
+  .orb{border-radius:50%;flex:none;background:linear-gradient(135deg,#91edff 0%,#9582ff 36%,#fa8fc8 68%,#ffd19a 100%);box-shadow:0 0 0 1px rgba(255,255,255,.55) inset;}
+  .top{display:flex;align-items:center;gap:5px;padding:12px 10px 6px;flex:none;}
+  .icobtn{width:31px;height:31px;flex:none;display:grid;place-items:center;border-radius:13px;background:var(--glass);border:1px solid var(--glass-border);font-size:15px;line-height:1;color:var(--ink);}
+  .icobtn.sm{width:27px;height:27px;border-radius:11px;font-size:13.5px;}
+  .who{display:flex;align-items:center;gap:4px;min-width:0;margin-left:3px;}
+  .who b{font-size:14px;white-space:nowrap;}
+  .who i{font-style:normal;font-size:9.5px;color:var(--muted);}
+  .pill{display:inline-flex;align-items:center;gap:4px;background:var(--chip);border:1px solid var(--chip-border);border-radius:999px;padding:5px 9px;font-size:10px;color:var(--ink);white-space:nowrap;}
+  .pill em{font-style:normal;opacity:.7;font-size:9px;}
+  .dot{width:6px;height:6px;border-radius:50%;background:#29bb79;box-shadow:0 0 0 2px rgba(41,187,121,.25);flex:none;display:inline-block;}
+  .dot.cloud{background:#7aa2ff;box-shadow:0 0 0 2px rgba(122,162,255,.25);}
+  .dot.off{background:#9aa5c4;box-shadow:none;}
+
+  .glass{background:var(--glass);border:1px solid var(--glass-border);box-shadow:var(--shadow);}
+  .msgs{flex:1;min-height:0;padding:4px 12px 0;display:flex;flex-direction:column;gap:8px;overflow-y:auto;scrollbar-width:none;}
+  .msgs::-webkit-scrollbar{display:none;}
+  .date{text-align:center;font-size:10px;color:var(--muted);opacity:.85;margin:2px 0 1px;}
+  .ahead{display:flex;align-items:center;gap:6px;}
+  .ahead b{font-size:11.5px;}
+  .ahead span{font-size:9.5px;color:var(--muted);opacity:.8;}
+  .bubble{background:var(--glass);border:1px solid var(--glass-border);border-radius:18px;border-top-left-radius:6px;padding:10px 12px;font-size:12.5px;line-height:1.62;box-shadow:var(--shadow);max-width:88%;}
+  .bubble p{margin:0 0 4px;}
+  .bubble p:last-child{margin-bottom:0;}
+  .bubble ul{margin:3px 0 4px;padding-left:16px;}
+  .bubble li{margin:1px 0;}
+  .bubble b{font-weight:700;}
+  .bubble em{font-style:italic;opacity:.92;}
+  .bubble code{font-family:ui-monospace,Consolas,monospace;font-size:11px;background:var(--chip);border:1px solid var(--chip-border);padding:0 4px;border-radius:4px;}
+  .think{display:inline-flex;align-items:center;gap:6px;font-size:10px;color:var(--muted);background:var(--chip);border:1px solid var(--chip-border);border-radius:9px;padding:4px 9px;align-self:flex-start;}
+  .think .tri{font-size:8px;opacity:.8;}
+  .me{align-self:flex-end;background:linear-gradient(135deg,#6376f7 0%,#4253d7 55%,#354ac8 100%);color:#fff;border-radius:18px;border-bottom-right-radius:6px;padding:9px 12px;font-size:12.5px;line-height:1.55;max-width:80%;box-shadow:0 6px 18px rgba(20,30,100,.4);}
+  .acts{display:flex;gap:5px;flex-wrap:wrap;margin-top:2px;}
+  .mini{font-size:9.8px;color:var(--muted);background:var(--glass);border:1px solid var(--glass-border);padding:3.5px 8px;border-radius:999px;white-space:nowrap;}
+  .mini.hot{color:var(--ink);font-weight:700;background:var(--chip);border-color:var(--chip-border);}
+
+  .piccard{width:80%;background:var(--glass);border:1px solid var(--glass-border);border-radius:20px;padding:6px 6px 4px;box-shadow:var(--shadow);align-self:flex-start;}
+  .pic{height:116px;border-radius:15px;position:relative;overflow:hidden;}
+  .pic .art{position:absolute;inset:0;
+    background:
+      radial-gradient(circle at 68% 30%, rgba(255,225,150,.95) 0 6%, rgba(255,180,90,.35) 7% 15%, transparent 16%),
+      radial-gradient(circle at 24% 50%, rgba(255,95,170,.85) 0 3.4%, rgba(255,95,170,.25) 4% 9%, transparent 10%),
+      radial-gradient(circle at 42% 58%, rgba(120,240,255,.8) 0 2.6%, transparent 7%),
+      repeating-linear-gradient(100deg, rgba(255,255,255,.10) 0 1px, transparent 1px 13px),
+      linear-gradient(165deg,#141a45 0%,#2d2466 38%,#5f3178 66%,#b9547a 88%,#f29a62 100%);
+  }
+  .pic .art::after{content:"";position:absolute;left:0;right:0;bottom:0;height:34%;
+    background:linear-gradient(180deg, rgba(10,14,45,.0), rgba(8,10,35,.72)),
+      repeating-linear-gradient(95deg, rgba(255,220,150,.55) 0 2px, transparent 2px 18px);opacity:.9;}
+  .pic .tag{position:absolute;top:6px;left:6px;font-size:8.5px;padding:2px 7px;border-radius:999px;background:rgba(8,12,35,.55);color:#e9edff;border:1px solid rgba(255,255,255,.25);backdrop-filter:blur(6px);}
+  .pic .cat{position:absolute;left:47%;bottom:17%;width:26px;height:20px;border-radius:9px 9px 7px 7px;background:#12132b;box-shadow:0 0 0 1px rgba(255,190,120,.5) inset, 0 0 14px rgba(255,170,90,.35);}
+  .pic .cat::before,.pic .cat::after{content:"";position:absolute;top:-5px;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:6px solid #12132b;}
+  .pic .cat::before{left:3px;} .pic .cat::after{right:3px;}
+  .pmeta{display:flex;align-items:center;justify-content:space-between;padding:5px 3px 2px;font-size:9.5px;color:var(--muted);}
+  .pacts{display:flex;gap:4px;padding:3px 1px 3px;flex-wrap:wrap;}
+  .pacts span{flex:1;text-align:center;font-size:9.8px;font-weight:600;color:var(--ink);padding:5px 2px;border-radius:10px;background:var(--chip);border:1px solid var(--chip-border);white-space:nowrap;}
+
+  .gencard{width:80%;background:var(--glass);border:1px solid var(--glass-border);border-radius:20px;padding:6px;box-shadow:var(--shadow);align-self:flex-start;}
+  .shimmer{height:86px;border-radius:15px;position:relative;overflow:hidden;background:linear-gradient(150deg, rgba(120,136,200,.32), rgba(60,74,130,.36));border:1px solid var(--chip-border);}
+  .shimmer::after{content:"";position:absolute;top:0;bottom:0;width:55%;left:-60%;background:linear-gradient(100deg, transparent, rgba(255,255,255,.22), transparent);animation:sh 2.2s ease-in-out infinite;}
+  @keyframes sh{0%{left:-60%}100%{left:120%}}
+  .shimmer .msg{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;font-size:10.5px;color:var(--ink);}
+  .bar{width:60%;height:4px;border-radius:99px;background:var(--track);overflow:hidden;}
+  .bar i{display:block;height:100%;width:43%;border-radius:99px;background:linear-gradient(90deg,#8fa2ff,#5b6ef0);}
+  .genmeta{display:flex;align-items:center;justify-content:space-between;padding:6px 4px 3px;font-size:9.5px;color:var(--muted);}
+  .genmeta .stop{color:#ffb4b4;font-weight:700;}
+
+  /* dock / composer */
+  .dock{flex:none;padding:4px 10px 12px;display:flex;flex-direction:column;gap:6px;}
+  .composer{background:var(--glass);border:1px solid var(--glass-border);border-radius:26px;padding:8px 9px 8px;box-shadow:var(--shadow);}
+  .tools{display:flex;align-items:center;gap:5px;padding:1px 2px 6px;}
+  .dockchip{display:inline-flex;align-items:center;gap:5px;background:var(--chip);border:1px solid var(--chip-border);border-radius:999px;padding:5px 9px;font-size:10px;font-weight:700;color:var(--ink);white-space:nowrap;}
+  .dockchip em{font-style:normal;opacity:.6;font-size:8.5px;font-weight:400;}
+  .modechip{display:inline-flex;align-items:center;gap:4px;background:var(--chip);border:1px solid var(--chip-border);border-radius:999px;padding:5px 8px;font-size:10px;color:var(--ink);white-space:nowrap;}
+  .modechip b{font-weight:700;}
+  .modechip em{font-style:normal;opacity:.6;font-size:8.5px;}
+  .modechip.off{color:var(--muted);}
+  .inputrow{display:flex;align-items:center;gap:6px;border-radius:20px;background:var(--chip);border:1px solid var(--chip-border);padding:6px 6px 6px 12px;}
+  .inputrow .ph{flex:1;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .sendbtn{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(135deg,#6376f7,#4253d7);color:#fff;font-size:12px;flex:none;box-shadow:0 4px 12px rgba(40,56,180,.45);}
+
+  /* sheets */
+  .sheetwrap{position:absolute;inset:0;z-index:6;background:rgba(8,16,40,.55);display:flex;flex-direction:column;justify-content:flex-end;}
+  .sheet{background:var(--sheet);border:1px solid var(--sheet-border);border-bottom:none;border-radius:28px 28px 0 0;padding:15px 15px 16px;box-shadow:0 -14px 40px rgba(0,0,0,.35);color:var(--ink);max-height:94%;display:flex;flex-direction:column;overflow-y:auto;scrollbar-width:none;}
+  .sheet::-webkit-scrollbar{display:none;}
+  .sh-head{display:flex;align-items:center;gap:8px;margin-bottom:10px;}
+  .sh-head h2{margin:0;font-size:16px;letter-spacing:.3px;}
+  .sh-head .x{margin-left:auto;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--chip);border:1px solid var(--chip-border);font-size:12px;flex:none;}
+  .sec{font-size:10px;letter-spacing:1px;color:var(--muted);text-transform:uppercase;margin:8px 2px 5px;font-weight:700;}
+  .item{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:15px;border:1px solid var(--chip-border);background:var(--chip);margin-bottom:6px;}
+  .item.on{border-color:rgba(122,150,255,.75);background:linear-gradient(135deg, rgba(99,118,247,.26), rgba(66,83,215,.16));}
+  .item .ic{width:30px;height:30px;border-radius:10px;display:grid;place-items:center;font-size:12px;font-weight:800;color:#fff;flex:none;}
+  .ic.oai{background:linear-gradient(135deg,#2ec4a0,#14856b);}
+  .ic.gem{background:linear-gradient(135deg,#6ea8ff,#8b5cf6);}
+  .ic.cla{background:linear-gradient(135deg,#e79a6b,#c2603a);}
+  .ic.img{background:linear-gradient(135deg,#f78fc0,#b45cf0);}
+  .item .tx{flex:1;min-width:0;}
+  .item .tx b{display:block;font-size:12px;}
+  .item .tx span{display:block;font-size:10px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .tag{font-size:9px;padding:2px 7px;border-radius:999px;border:1px solid var(--chip-border);color:var(--muted);white-space:nowrap;}
+  .tag.solid{background:rgba(122,150,255,.22);border-color:rgba(122,150,255,.45);color:#cfd9ff;font-weight:700;}
+
+  .frow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 2px;border-bottom:1px dashed var(--chip-border);}
+  .frow:last-child{border-bottom:none;}
+  .frow label{font-size:12px;color:var(--ink);flex:none;}
+  .frow .val{font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:5px;text-align:right;}
+  .valbox{font-size:11px;color:var(--ink);background:var(--field);border:1px solid var(--chip-border);border-radius:10px;padding:5px 9px;white-space:nowrap;}
+  .field{background:var(--field);border:1px solid var(--chip-border);border-radius:13px;padding:9px 11px;font-size:12px;line-height:1.55;color:var(--ink);}
+  .field.dim{color:var(--muted);}
+  .lbl{font-size:10.5px;color:var(--muted);margin:9px 2px 5px;font-weight:600;}
+  .seg{display:flex;background:var(--chip);border:1px solid var(--chip-border);border-radius:13px;padding:3px;gap:3px;}
+  .seg span{flex:1;text-align:center;font-size:10.5px;padding:6px 4px;border-radius:10px;color:var(--muted);white-space:nowrap;}
+  .seg .on{background:var(--glass);color:var(--ink);border:1px solid var(--glass-border);font-weight:700;box-shadow:var(--shadow);}
+  .chips{display:flex;gap:5px;flex-wrap:wrap;}
+  .chip{font-size:10.5px;padding:4.5px 9px;border-radius:999px;border:1px solid var(--chip-border);color:var(--muted);white-space:nowrap;}
+  .chip.on{background:linear-gradient(135deg,#6376f7,#4253d7);color:#fff;border-color:transparent;font-weight:700;}
+  .btn-primary{background:linear-gradient(135deg,#6376f7 0%,#4253d7 55%,#354ac8 100%);color:#fff;font-weight:700;border-radius:16px;padding:12px;text-align:center;font-size:13px;box-shadow:0 8px 20px rgba(40,56,180,.4);letter-spacing:.5px;}
+  .btn-ghost{background:var(--glass);border:1px solid var(--glass-border);border-radius:14px;padding:9px 12px;color:var(--ink);font-size:11.5px;text-align:center;font-weight:600;}
+  .btn-ghost.primary{background:linear-gradient(135deg,#6376f7,#4253d7);border-color:transparent;color:#fff;box-shadow:0 6px 16px rgba(40,56,180,.35);}
+  .hint{font-size:10px;line-height:1.6;color:var(--muted);opacity:.9;margin-top:8px;}
+  .slider{flex:1;height:4px;border-radius:99px;background:var(--track);position:relative;margin:0 8px;}
+  .slider i{position:absolute;left:0;top:0;bottom:0;width:70%;border-radius:99px;background:linear-gradient(90deg,#8fa2ff,#5b6ef0);}
+  .slider::after{content:"";position:absolute;left:70%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.35);}
+  .sw{width:31px;height:18px;border-radius:999px;background:var(--on);position:relative;flex:none;display:inline-block;vertical-align:middle;}
+  .sw::after{content:"";position:absolute;width:14px;height:14px;border-radius:50%;background:#fff;top:2px;right:2px;}
+  .sw.off{background:rgba(129,141,169,.55);} .sw.off::after{left:2px;right:auto;}
+  .sw.sm{width:29px;height:17px;} .sw.sm::after{width:13px;height:13px;}
+
+  /* config dock（左下角折叠配置坞，展开态） */
+  .cfgglow{position:absolute;inset:0;z-index:6;background:rgba(8,16,40,.42);}
+  .cfgwrap{position:absolute;left:10px;bottom:100px;width:79%;z-index:7;}
+  .cfgpanel{background:var(--sheet);border:1px solid var(--sheet-border);border-radius:22px;padding:12px 11px 10px;box-shadow:0 18px 50px rgba(0,0,0,.45);color:var(--ink);}
+  .cfghead{display:flex;align-items:center;gap:6px;margin-bottom:4px;}
+  .cfghead b{font-size:12.5px;}
+  .cfghead span{margin-left:auto;font-size:10px;color:var(--muted);}
+  .mrow{display:flex;align-items:center;gap:8px;padding:6.5px 8px;border-radius:12px;border:1px solid transparent;margin-bottom:2px;}
+  .mrow.on{background:var(--chip);border-color:rgba(122,150,255,.55);}
+  .mrow .mn{flex:1;min-width:0;}
+  .mrow .mn b{font-size:11.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .mrow .mn span{font-size:9.5px;color:var(--muted);display:block;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .mrow .st{font-size:9.5px;color:var(--muted);white-space:nowrap;}
+  .mrow .st.ok{color:var(--ok);font-weight:700;}
+  .cfgpanel .sec{margin:7px 2px 4px;font-size:9.5px;}
+  .cfgpanel .seg span{font-size:10px;padding:5px 2px;}
+  .cfgrow{display:flex;align-items:center;gap:8px;padding:5px 2px;}
+  .cfgrow label{font-size:10.5px;color:var(--muted);flex:none;}
+  .cfgrow .valbox{font-size:10px;padding:4px 8px;}
+  .linkrow{display:flex;gap:5px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--chip-border);}
+  .linkrow span{flex:1;text-align:center;font-size:9.8px;color:var(--muted);background:var(--chip);border:1px solid var(--chip-border);border-radius:10px;padding:6px 2px;white-space:nowrap;}
+
+  /* drawer */
+  .drawerwrap{position:absolute;inset:0;z-index:6;background:rgba(8,16,40,.5);}
+  .drawer{position:absolute;left:0;top:0;bottom:0;width:83%;background:var(--sheet);border-right:1px solid var(--sheet-border);border-radius:0 26px 26px 0;padding:14px 13px 14px;display:flex;flex-direction:column;gap:9px;box-shadow:12px 0 40px rgba(0,0,0,.35);overflow-y:auto;scrollbar-width:none;}
+  .drawer::-webkit-scrollbar{display:none;}
+  .dhead{display:flex;align-items:center;}
+  .dhead h2{margin:0;font-size:17px;}
+  .search{display:flex;align-items:center;gap:7px;background:var(--field);border:1px solid var(--chip-border);border-radius:14px;padding:8px 11px;font-size:11px;color:var(--muted);}
+  .room{display:flex;align-items:flex-start;gap:8px;padding:8px 9px;border-radius:14px;border:1px solid transparent;}
+  .room.on{background:var(--chip);border-color:rgba(122,150,255,.55);}
+  .room .rt{flex:1;min-width:0;}
+  .room .rt b{font-size:11.5px;display:flex;align-items:center;gap:5px;}
+  .room .rt b .tag{font-size:8.5px;padding:1px 6px;}
+  .room .rt p{margin:3px 0 0;font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .room .tm{font-size:9px;color:var(--muted);opacity:.8;flex:none;margin-top:2px;}
+  .dgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin-top:auto;}
+  .dgrid div{display:flex;flex-direction:column;align-items:center;gap:5px;padding:9px 4px;border-radius:14px;background:var(--chip);border:1px solid var(--chip-border);font-size:9.5px;color:var(--muted);}
+  .dgrid div span.ic{width:26px;height:26px;border-radius:9px;display:grid;place-items:center;background:var(--glass);border:1px solid var(--glass-border);font-size:12px;color:var(--ink);}
+
+  /* empty / opener */
+  .center-empty{display:flex;flex-direction:column;align-items:center;text-align:center;padding:14px 22px 0;}
+  .center-empty h2{margin:10px 0 4px;font-size:16px;}
+  .center-empty p{margin:0;font-size:11px;line-height:1.6;color:var(--muted);}
+  .sug{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:10px;}
+
+  /* generic list pages */
+  .pagepad{padding:0 12px;display:flex;flex-direction:column;gap:8px;flex:1;min-height:0;overflow-y:auto;scrollbar-width:none;}
+  .pagepad::-webkit-scrollbar{display:none;}
+  .card{background:var(--glass);border:1px solid var(--glass-border);border-radius:18px;padding:10px 11px;box-shadow:var(--shadow);}
+  .card h4{margin:0 0 7px;font-size:10.5px;letter-spacing:.8px;color:var(--muted);font-weight:700;}
+  .avatar-edit{display:flex;align-items:center;gap:11px;padding:2px 2px 2px;}
+  .avatar-edit .orb{width:52px;height:52px;position:relative;}
+  .avatar-edit .cam{position:absolute;right:-4px;bottom:-4px;width:20px;height:20px;border-radius:50%;background:linear-gradient(135deg,#6376f7,#4253d7);color:#fff;font-size:9px;display:grid;place-items:center;border:2px solid #2a3352;}
+  .avatar-edit b{font-size:13px;display:block;}
+  .avatar-edit span{font-size:10px;color:var(--muted);}
+  .exrow{display:flex;gap:6px;margin-bottom:5px;}
+  .exrow .ex{font-size:10px;line-height:1.55;padding:6px 8px;border-radius:10px;background:var(--chip);border:1px solid var(--chip-border);flex:1;color:var(--muted);}
+  .exrow .ex b{display:block;font-size:9px;color:var(--ink);margin-bottom:2px;}
+  .menu-item{display:flex;align-items:center;gap:10px;padding:10px 6px;border-bottom:1px dashed var(--chip-border);}
+  .menu-item:last-child{border-bottom:none;}
+  .menu-item .ic{width:30px;height:30px;border-radius:11px;display:grid;place-items:center;background:var(--glass);border:1px solid var(--glass-border);font-size:13px;flex:none;}
+  .menu-item .tx{flex:1;}
+  .menu-item .tx b{font-size:12.5px;display:block;}
+  .menu-item .tx span{font-size:10px;color:var(--muted);display:block;margin-top:2px;}
+  .menu-item .ar{font-size:12px;color:var(--muted);opacity:.7;}
+
+  @media (max-width:760px){
+    .note-card{grid-template-columns:1fr;}
+    .phone{transform:scale(.94);transform-origin:top center;}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div>
+      <h1>Metheus kxxy · 对话 App 界面方案 v2</h1>
+      <p>发送即出图 · 左下角折叠配置坞 · 本地 / 云端 · 角色 · 无弹窗自动生图</p>
+    </div>
+    <div class="grow"></div>
+    <button class="theme-btn" id="themeBtn">切换浅色主题</button>
+  </div>
+
+  <div class="note-card">
+    <div>
+      <h3>本版改动 · 只减不增</h3>
+      <p>首页 <b>[对话][相册][⚙︎]</b> 不变；对话页顶部<b>去掉模型胶囊</b>，只留 返回 / 角色 / ☰ / ⋯；模型切换与画图相关设置全部收进<b>左下角配置坞</b>（收起是一个小胶囊，点开是折叠面板）；输入区<b>去掉「绘制」按钮</b>，发送即画。</p>
+    </div>
+    <div>
+      <h3>发送即出图</h3>
+      <p>画图分三档：<b>关闭 / 智能（推荐）/ 每轮配图</b>。智能模式下发送消息：模型输出 <code>&lt;pic&gt;描述&lt;/pic&gt;</code> 或消息带画图意图 → 自动出图，<b>无确认弹窗</b>；参数用角色/会话默认值，画完可「再画 / 改描述」。<b>「出图前确认」默认关</b>，开了才出现确认面板（界面 6）。</p>
+    </div>
+  </div>
+
+  <div class="grid">
+
+    <!-- ============ 1. 对话主页（发送即出图） ============ -->
+    <div class="cell">
+      <div class="phone">
+        <div class="scenery"></div><div class="veil"></div>
+        <div class="screen">
+          <div class="top">
+            <div class="icobtn">‹</div>
+            <div class="orb" style="width:26px;height:26px"></div>
+            <div class="who"><b>小元</b><i>▾</i></div>
+            <div class="grow"></div>
+            <div class="icobtn">☰</div>
+            <div class="icobtn">⋯</div>
+          </div>
+          <div class="msgs">
+            <div class="date">12-21 17:25</div>
+            <div class="me">雨夜旧书店门口，一只橘猫蹲在霓虹灯下</div>
+            <div class="ahead"><div class="orb" style="width:19px;height:19px"></div><b>小元</b><span>17:25</span></div>
+            <div class="think"><span class="tri">▸</span>已思考 2.8 秒 · 点击展开</div>
+            <div class="bubble">
+              <p><b>旧书店的灯还亮着。</b>橘猫蹲在台阶上，<em>尾巴尖轻轻扫着积水</em>——雨把霓虹揉碎在巷口。</p>
+            </div>
+            <div class="piccard">
+              <div class="pic"><div class="art"></div><div class="cat"></div><span class="tag">自动画图 · 本地 NPU</span></div>
+              <div class="pmeta"><span>Krea 2 Turbo · 1024 × 1024</span><span>17:25</span></div>
+              <div class="pacts"><span>保存</span><span>描述</span><span>再画</span><span>改描述</span><span>参考图</span></div>
+            </div>
+            <div class="me">再来一张，换成下雪</div>
+            <div class="gencard">
+              <div class="shimmer">
+                <div class="msg"><span>正在自动绘制…</span><div class="bar"><i></i></div><span style="font-size:9.5px;color:var(--muted)">12 / 28 步</span></div>
+              </div>
+              <div class="genmeta"><span>自动画图 · 本地 Krea 2 Turbo</span><span class="stop">■ 停止</span></div>
+            </div>
+          </div>
+          <div class="dock">
+            <div class="composer">
+              <div class="tools">
+                <span class="dockchip"><span class="dot"></span>本地 Qwen3.5 <em>▾</em></span>
+                <span class="modechip">画图 <b>智能</b> <em>▾</em></span>
+                <div class="grow"></div>
+                <span class="pill">优化提示词</span>
+              </div>
+              <div class="inputrow">
+                <span class="ph">和小元聊聊，或直接说想画什么…</span>
+                <span class="sendbtn">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="caption"><b>1 · 对话主页</b>发送即出图：发「画…」→ 文字流式 + 图片自动生成，无弹窗；第二条「换成下雪」自动进入绘制进度卡。左下角是收起的配置坞胶囊，工具栏只保留「画图 智能 ▾」与「优化提示词」。</div>
+    </div>
+
+    <!-- ============ 2. 新会话（开场白） ============ -->
+    <div class="cell">
+      <div class="phone">
+        <div class="scenery"></div><div class="veil"></div>
+        <div class="screen">
+          <div class="top">
+            <div class="icobtn">‹</div>
+            <div class="orb" style="width:26px;height:26px"></div>
+            <div class="who"><b>小元</b><i>▾</i></div>
+            <div class="grow"></div>
+            <div class="icobtn">☰</div>
+            <div class="icobtn">⋯</div>
+          </div>
+          <div class="msgs" style="padding-top:14px">
+            <div class="center-empty">
+              <div class="orb" style="width:54px;height:54px"></div>
+              <h2>和 小元 开始新的对话</h2>
+              <p>角色、场景、人设都会按顺序注入这次对话</p>
+              <div class="sug">
+                <span class="pill">角色 小元 <em>▾</em></span>
+                <span class="pill">场景 雨夜旧书店 <em>▾</em></span>
+                <span class="pill">人设 旅人 <em>▾</em></span>
+              </div>
+            </div>
+            <div class="ahead" style="margin-top:12px"><div class="orb" style="width:19px;height:19px"></div><b>小元</b><span>开场白</span></div>
+            <div class="bubble" style="max-width:94%">
+              <p>外面雨下大了，书店的门铃响了一声。</p>
+              <p>我抬头看见你站在门口，手里还攥着湿透的伞——<b>要进来躲躲雨吗？</b>柜台上还有半壶热茶。</p>
+            </div>
+            <div class="sug" style="justify-content:flex-start;margin-top:2px;padding-left:2px">
+              <span class="mini">继续这个故事</span>
+              <span class="mini">画一张书店内景</span>
+              <span class="mini">换个话题</span>
+            </div>
+          </div>
+          <div class="dock">
+            <div class="composer">
+              <div class="tools">
+                <span class="dockchip"><span class="dot"></span>本地 Qwen3.5 <em>▾</em></span>
+                <span class="modechip off">画图 <b>关闭</b> <em>▾</em></span>
+                <div class="grow"></div>
+                <span class="pill">优化提示词</span>
+              </div>
+              <div class="inputrow">
+                <span class="ph">和小元聊聊…</span>
+                <span class="sendbtn"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="caption"><b>2 · 新会话开场白</b>画图关闭时只聊天；点一下「画图 关闭 ▾」即可切到 智能 / 每轮，不用进设置。</div>
+    </div>
+
+    <!-- ============ 3. 会话抽屉 ============ -->
+    <div class="cell">
+      <div class="phone">
+        <div class="scenery"></div><div class="veil"></div>
+        <div class="screen">
+          <div class="top" style="opacity:.9">
+            <div class="icobtn">‹</div><div class="orb" style="width:26px;height:26px"></div>
+            <div class="who"><b>小元</b><i>▾</i></div>
+            <div class="grow"></div>
+            <div class="icobtn">☰</div><div class="icobtn">⋯</div>
+          </div>
+        </div>
+        <div class="drawerwrap">
+          <div class="drawer">
+            <div class="dhead"><h2>对话</h2><div class="grow"></div><div class="icobtn sm" style="margin-left:auto">✕</div></div>
+            <div class="search">⌕　搜索会话</div>
+            <div class="btn-primary" style="padding:10px">＋ 新建对话</div>
+            <div class="chips" style="margin-top:2px">
+              <span class="chip on">全部</span><span class="chip">小元</span><span class="chip">店长</span><span class="chip">画家艾拉</span>
+            </div>
+            <div class="room on" style="margin-top:4px">
+              <div class="orb" style="width:26px;height:26px"></div>
+              <div class="rt"><b>雨夜旧书店 <span class="tag solid">小元</span></b><p>雨夜书店门口，一只橘猫蹲在霓虹灯下</p></div>
+              <div class="tm">17:25</div>
+            </div>
+            <div class="room">
+              <div class="orb" style="width:26px;height:26px"></div>
+              <div class="rt"><b>今天的晚饭 <span class="tag">小元</span></b><p>帮我画一张番茄牛腩的照片</p></div>
+              <div class="tm">昨天</div>
+            </div>
+            <div class="room">
+              <div class="orb" style="width:26px;height:26px;filter:hue-rotate(90deg)"></div>
+              <div class="rt"><b>咖啡店长 · 熟客 <span class="tag">店长</span></b><p>还是老样子，冰美式</p></div>
+              <div class="tm">12-19</div>
+            </div>
+            <div class="room">
+              <div class="orb" style="width:26px;height:26px;filter:hue-rotate(200deg)"></div>
+              <div class="rt"><b>艾拉的画室 <span class="tag">画家艾拉</span></b><p>这周的速写练习：雨天的街道</p></div>
+              <div class="tm">12-18</div>
+            </div>
+            <div class="dgrid">
+              <div><span class="ic">☺</span>角色</div>
+              <div><span class="ic">✎</span>用户人设</div>
+              <div><span class="ic">⌘</span>场景</div>
+              <div><span class="ic">⇄</span>连接</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="caption"><b>3 · 会话抽屉</b>点 ☰ 或从左侧滑出；角色筛选 + 会话列表；底部四个入口通往 角色 / 用户人设 / 场景 / 连接 管理。</div>
+    </div>
+
+    <!-- ============ 4. 左下角配置坞（展开态） ============ -->
+    <div class="cell">
+      <div class="phone">
+        <div class="scenery"></div><div class="veil"></div>
+        <div class="screen">
+          <div class="top">
+            <div class="icobtn">‹</div>
+            <div class="orb" style="width:26px;height:26px"></div>
+            <div class="who"><b>小元</b><i>▾</i></div>
+            <div class="grow"></div>
+            <div class="icobtn">☰</div>
+            <div class="icobtn">⋯</div>
+          </div>
+          <div class="msgs" style="opacity:.35;padding-top:10px">
+            <div class="me">再来一张，换成下雪</div>
+            <div class="ahead"><div class="orb" style="width:19px;height:19px"></div><b>小元</b></div>
+            <div class="bubble"><p>好呀，雪落进霓虹里，橘猫缩成一团毛球……</p></div>
+          </div>
+          <div class="dock">
+            <div class="composer">
+              <div class="tools">
+                <span class="dockchip" style="border-color:rgba(122,150,255,.7);background:rgba(99,118,247,.22)"><span class="dot"></span>本地 Qwen3.5 <em>▴</em></span>
+                <span class="modechip">画图 <b>智能</b> <em>▾</em></span>
+                <div class="grow"></div>
+                <span class="pill">优化提示词</span>
+              </div>
+              <div class="inputrow">
+                <span class="ph">和小元聊聊，或直接说想画什么…</span>
+                <span class="sendbtn"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="cfgglow"></div>
+        <div class="cfgwrap">
+          <div class="cfgpanel">
+            <div class="cfghead"><b>配置 · 当前会话</b><span>收起 ▴</span></div>
+            <div class="sec">对话模型</div>
+            <div class="mrow on">
+              <span class="dot"></span>
+              <div class="mn"><b>本地 Qwen3.5 0.8B</b><span>Q4_K_M · 已导入</span></div>
+              <span class="st ok">已就绪 ✓</span>
+            </div>
+            <div class="mrow">
+              <span class="dot off"></span>
+              <div class="mn"><b>本地 Gemma 3 1B</b><span>Q4 · 已导入</span></div>
+              <span class="st">未加载</span>
+            </div>
+            <div class="mrow">
+              <span class="dot cloud"></span>
+              <div class="mn"><b>DeepSeek V3.2</b><span>OpenAI 兼容 · deepseek-chat</span></div>
+              <span class="st">8192</span>
+            </div>
+            <div class="mrow">
+              <span class="dot cloud"></span>
+              <div class="mn"><b>Gemini 2.5 Flash</b><span>Gemini 原生</span></div>
+              <span class="st">8192</span>
+            </div>
+            <div class="mrow">
+              <span class="dot cloud"></span>
+              <div class="mn"><b>Claude Sonnet 4.5</b><span>Claude 原生</span></div>
+              <span class="st">8192</span>
+            </div>
+            <div class="sec">自动画图</div>
+            <div class="seg"><span>关闭</span><span class="on">智能</span><span>每轮</span></div>
+            <div class="cfgrow" style="margin-top:6px">
+              <label>出图前确认</label><span class="st" style="font-size:9px;color:var(--muted)">默认关，开了才弹确认</span>
+              <div class="grow"></div>
+              <span class="sw sm off"></span>
+            </div>
+            <div class="sec">出图</div>
+            <div class="seg"><span class="on">跟随角色</span><span>本地</span><span>云端</span></div>
+            <div class="cfgrow" style="margin-top:6px;justify-content:space-between">
+              <label>画风</label><span class="valbox">跟随角色　▾</span>
+              <label style="margin-left:6px">尺寸</label><span class="valbox">1:1　▾</span>
+            </div>
+            <div class="linkrow"><span>模型管理 ›</span><span>连接管理 ›</span><span>会话设置 ›</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="caption"><b>4 · 左下角配置坞（展开）</b>点收起态胶囊，向上弹出折叠小面板：快速切本地/云端模型、画图三档、出图前确认、出图目标、画风与尺寸。切换即生效，不用回首页、不占全屏。</div>
+    </div>
+
+    <!-- ============ 5. 会话设置 ============ -->
+    <div class="cell">
+      <div class="phone">
+        <div class="scenery"></div><div class="veil"></div>
+        <div class="screen">
+          <div class="top">
+            <div class="icobtn">‹</div>
+            <div class="orb" style="width:26px;height:26px"></div>
+            <div class="who"><b>小元</b><i>▾</i></div>
+            <div class="grow"></div>
+            <div class="icobtn">☰</div>
+            <div class="icobtn">⋯</div>
+          </div>
+        </div>
+        <div class="sheetwrap">
+          <div class="sheet">
+            <div class="sh-head"><h2>会话设置</h2><div class="x">✕</div></div>
+            <div class="frow"><label>角色</label><div class="val"><span class="valbox">小元　▾</span></div></div>
+            <div class="frow"><label>场景</label><div class="val"><span class="valbox">雨夜旧书店　▾</span></div></div>
+            <div class="frow"><label>用户人设</label><div class="val"><span class="valbox">旅人　▾</span></div></div>
+            <div class="frow"><label>生成温度</label><div class="val" style="flex:1;max-width:150px"><div class="slider"><i></i></div><span>0.8</span></div></div>
+            <div class="frow"><label>上下文窗口</label><div class="val"><span class="valbox">跟随连接 8192　▾</span></div></div>
+            <div class="frow"><label>最大输出</label><div class="val"><span class="valbox">跟随连接 1536　▾</span></div></div>
+            <div class="frow"><label>自动画图</label><div class="val"><span class="seg" style="padding:2px"><span style="padding:3px 8px;font-size:10px">关闭</span><span class="on" style="padding:3px 8px;font-size:10px;box-shadow:none">智能</span><span style="padding:3px 8px;font-size:10px">每轮</span></span></div></div>
+            <div class="hint" style="margin:2px 2px 4px">模型回复中出现 <code>&lt;pic&gt;画面描述&lt;/pic&gt;</code> 时自动调用生图并插入图片卡片；常用项在左下角配置坞里也能改。</div>
+            <div class="lbl">出图目标</div>
+            <div class="seg"><span class="on">跟随角色</span><span>本地 NPU</span><span>云端</span></div>
+            <div class="lbl">作者注释（可选）</div>
+            <div class="field dim">补充给模型的系统提示，例如：回答简短一些…</div>
+          </div>
+        </div>
+      </div>
+      <div class="caption"><b>5 · 会话设置</b>只管不常用的：角色 / 场景 / 人设绑定、温度、窗口覆盖、作者注释；画图三档这里也能改，与配置坞联动。</div>
+    </div>
+
+    <!-- ============ 6. 确认生图（可选） ============ -->
+    <div class="cell">
+      <div class="phone">
+        <div class="scenery"></div><div class="veil"></div>
+        <div class="screen">
+          <div class="top">
+            <div class="icobtn">‹</div>
+            <div class="orb" style="width:26px;height:26px"></div>
+            <div class="who"><b>小元</b><i>▾</i></div>
+            <div class="grow"></div>
+            <div class="icobtn">☰</div>
+            <div class="icobtn">⋯</div>
+          </div>
+        </div>
+        <div class="sheetwrap">
+          <div class="sheet">
+            <div class="sh-head"><h2>确认生图</h2><span class="tag">可选 · 出图前确认开启时</span><div class="x">✕</div></div>
+            <div class="lbl" style="margin-top:0">画面描述</div>
+            <div class="field">雨夜旧书店门口，一只橘猫蹲在霓虹灯下，地面有积水倒影，暖黄色橱窗灯光</div>
+            <div class="chips" style="margin-top:7px">
+              <span class="chip">风格前缀：雨夜霓虹，胶片质感</span>
+            </div>
+            <div class="lbl">出图目标</div>
+            <div class="seg"><span>本地 NPU</span><span class="on">云端生图</span></div>
+            <div class="card" style="margin-top:8px;padding:9px 10px;display:flex;align-items:center;gap:9px">
+              <div class="ic img" style="width:30px;height:30px;border-radius:10px;display:grid;place-items:center;font-size:12px;font-weight:800;color:#fff">图</div>
+              <div style="flex:1;min-width:0">
+                <b style="font-size:12px;display:block">云雾画室</b>
+                <span style="font-size:10px;color:var(--muted)">OpenAI 兼容生图 · gpt-image-1 · 1 张</span>
+              </div>
+              <span class="tag">更换 ›</span>
+            </div>
+            <div class="lbl">尺寸</div>
+            <div class="chips">
+              <span class="chip">首页</span><span class="chip on">1:1</span><span class="chip">3:4</span><span class="chip">4:3</span><span class="chip">9:16</span><span class="chip">16:9</span>
+            </div>
+            <div class="hint">默认不弹窗、发送即出图；只有打开「出图前确认」才会先看到这一页，确认后才开始绘制。</div>
+            <div class="btn-primary" style="margin-top:12px">确认生成</div>
+          </div>
+        </div>
+      </div>
+      <div class="caption"><b>6 · 确认生图（可选）</b>默认不出现。仅在配置坞打开「出图前确认」时作为二次确认；手动长按发送也可调出它来精细控制尺寸和云端/本地。</div>
+    </div>
+
+    <!-- ============ 7. 编辑角色 ============ -->
+    <div class="cell">
+      <div class="phone">
+        <div class="scenery"></div><div class="veil"></div>
+        <div class="screen">
+          <div class="top">
+            <div class="icobtn">‹</div>
+            <div class="who" style="margin-left:6px"><b style="font-size:15px">编辑角色</b></div>
+            <div class="grow"></div>
+            <span class="btn-ghost primary" style="padding:7px 14px;font-size:11px">保存</span>
+          </div>
+          <div class="pagepad">
+            <div class="card">
+              <div class="avatar-edit">
+                <div class="orb"><span class="cam">✎</span></div>
+                <div><b>头像</b><span>从相册选择 · 圆形裁切，保存在应用内</span></div>
+              </div>
+              <div class="lbl" style="margin-top:8px">名字</div>
+              <div class="field">小元</div>
+              <div class="lbl">标签</div>
+              <div class="chips"><span class="chip">助手 ×</span><span class="chip">治愈 ×</span><span class="chip on">＋ 添加</span></div>
+            </div>
+            <div class="card">
+              <h4>人设提示词</h4>
+              <div class="field" style="font-size:11px">你是小元，一位生活在旧书店楼上的助手。说话温柔、简短，偶尔引用书里的句子。用用户的语言回答。</div>
+              <div class="lbl">开场白</div>
+              <div class="field dim" style="font-size:11px">外面雨下大了，书店的门铃响了一声……</div>
+              <div class="lbl">示例对话</div>
+              <div class="exrow">
+                <div class="ex"><b>用户</b>今天有点累</div>
+                <div class="ex"><b>小元</b>那就先坐一会儿，茶还热着。</div>
+              </div>
+              <div class="chips" style="margin-top:5px"><span class="chip on">＋ 添加一组示例</span></div>
+            </div>
+            <div class="card">
+              <h4>生图配置（角色绑定）</h4>
+              <div class="field" style="font-size:11px;padding:7px 10px"><span style="color:var(--muted);font-size:10px">画风前缀　</span>雨夜霓虹，胶片质感</div>
+              <div class="field dim" style="font-size:11px;padding:7px 10px;margin-top:5px"><span style="font-size:10px">负面词（本地）　</span>文字，水印，低清晰度</div>
+              <div class="frow" style="border:none;padding:7px 2px 3px"><label style="font-size:11px">默认尺寸</label>
+                <div class="chips"><span class="chip on">1:1</span><span class="chip">3:4</span><span class="chip">16:9</span></div>
+              </div>
+              <div class="frow" style="border:none;padding:6px 2px 2px"><label style="font-size:11px">允许 AI 自动画图</label><i class="sw sm"></i></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="caption"><b>7 · 编辑角色</b>应用内自建角色：头像 / 名字 / 标签 / 人设 / 开场白 / 示例对话 / 生图绑定。</div>
+    </div>
+
+    <!-- ============ 8. 连接管理 ============ -->
+    <div class="cell">
+      <div class="phone">
+        <div class="scenery"></div><div class="veil"></div>
+        <div class="screen">
+          <div class="top">
+            <div class="icobtn">‹</div>
+            <div class="who" style="margin-left:6px"><b style="font-size:15px">连接管理</b></div>
+            <div class="grow"></div>
+            <div class="icobtn">＋</div>
+          </div>
+          <div class="pagepad">
+            <div class="sec" style="margin-top:0">对话连接</div>
+            <div class="item"><div class="ic oai">AI</div><div class="tx"><b>DeepSeek V3.2</b><span>OpenAI 兼容 · deepseek-chat · 8192</span></div><i class="sw sm"></i></div>
+            <div class="item"><div class="ic gem">G</div><div class="tx"><b>Gemini 2.5 Flash</b><span>Gemini 原生 · 8192</span></div><i class="sw sm"></i></div>
+            <div class="item"><div class="ic cla">C</div><div class="tx"><b>Claude Sonnet 4.5</b><span>Claude 原生 · 8192</span></div><i class="sw sm off"></i></div>
+            <div class="sec">生图连接</div>
+            <div class="item"><div class="ic img">图</div><div class="tx"><b>云雾画室</b><span>OpenAI 兼容生图 · gpt-image-1</span></div><i class="sw sm"></i></div>
+
+            <div class="card" style="margin-top:4px">
+              <h4>编辑连接（示例）</h4>
+              <div class="chips" style="margin-bottom:7px"><span class="chip on">OpenAI 兼容</span><span class="chip">Gemini</span><span class="chip">Claude</span><span class="chip">兼容生图</span></div>
+              <div class="lbl" style="margin-top:0">名称</div>
+              <div class="field" style="padding:7px 10px;font-size:11px">DeepSeek V3.2</div>
+              <div class="lbl">Base URL</div>
+              <div class="field" style="padding:7px 10px;font-size:11px">https://api.deepseek.com/v1</div>
+              <div class="frow" style="border:none;padding:7px 2px 0"><label style="font-size:11px">API Key</label><span class="valbox" style="font-size:10.5px">已保存 ●●●●●●●●　清除</span></div>
+              <div class="lbl">模型名</div>
+              <div class="chips"><span class="chip on">deepseek-chat</span><span class="chip">deepseek-reasoner</span></div>
+              <div class="frow" style="border:none;padding:8px 2px 0;gap:6px">
+                <span class="valbox" style="flex:1;text-align:center;font-size:10.5px">上下文 8192</span>
+                <span class="valbox" style="flex:1;text-align:center;font-size:10.5px">输出 1536</span>
+                <span class="valbox" style="flex:1;text-align:center;font-size:10.5px">温度 0.8</span>
+              </div>
+              <div style="display:flex;gap:7px;margin-top:10px">
+                <div class="btn-ghost" style="flex:1;padding:8px">测试连接</div>
+                <div class="btn-ghost primary" style="flex:1;padding:8px">保存</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="caption"><b>8 · 连接管理</b>统一列表：对话连接（OpenAI 兼容 / Gemini / Claude）+ 生图连接（OpenAI 兼容生图）；下方为编辑表单，含 Base URL、Key、模型、参数与测试连接。</div>
+    </div>
+
+    <!-- ============ 9. 更多菜单 ============ -->
+    <div class="cell">
+      <div class="phone">
+        <div class="scenery"></div><div class="veil"></div>
+        <div class="screen">
+          <div class="top">
+            <div class="icobtn">‹</div>
+            <div class="orb" style="width:26px;height:26px"></div>
+            <div class="who"><b>小元</b><i>▾</i></div>
+            <div class="grow"></div>
+            <div class="icobtn">☰</div>
+            <div class="icobtn">⋯</div>
+          </div>
+        </div>
+        <div class="sheetwrap">
+          <div class="sheet">
+            <div class="sh-head"><h2>更多</h2><div class="x">✕</div></div>
+            <div class="menu-item"><div class="ic">＋</div><div class="tx"><b>新建对话</b><span>用当前角色开一个新会话</span></div><span class="ar">›</span></div>
+            <div class="menu-item"><div class="ic">⚙</div><div class="tx"><b>会话设置</b><span>角色 / 场景 / 人设 / 温度 / 作者注释</span></div><span class="ar">›</span></div>
+            <div class="menu-item"><div class="ic">▣</div><div class="tx"><b>模型管理</b><span>预热 / 释放 / 常驻 / 自动预热</span></div><span class="ar">›</span></div>
+            <div class="menu-item"><div class="ic">☺</div><div class="tx"><b>角色管理</b><span>新建、编辑、删除角色卡</span></div><span class="ar">›</span></div>
+            <div class="menu-item"><div class="ic">✎</div><div class="tx"><b>用户人设</b><span>我是谁：名字、自设提示词</span></div><span class="ar">›</span></div>
+            <div class="menu-item"><div class="ic">⌘</div><div class="tx"><b>场景管理</b><span>常驻设定 + 关键词触发条目</span></div><span class="ar">›</span></div>
+            <div class="menu-item"><div class="ic">⇄</div><div class="tx"><b>连接管理</b><span>云端对话与生图连接、API Key</span></div><span class="ar">›</span></div>
+            <div class="hint">模型切换、画图三档、出图目标、画风与尺寸都在左下角配置坞里改，这里只放低频管理项。</div>
+          </div>
+        </div>
+      </div>
+      <div class="caption"><b>9 · 更多菜单</b>低频全局管理入口集中在 ⋯ 菜单；高频的模型/画图切换在左下角配置坞，两处分工明确。</div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+  // Scenery copied from ChatGlass.backdrop() paths (400 x 750 viewBox).
+  const SCENE = `
+  <svg viewBox="0 0 400 750" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#a3caff"/><stop offset=".36" stop-color="#d5d3ff"/>
+        <stop offset=".68" stop-color="#ffd2d1"/><stop offset="1" stop-color="#ffe1b5"/>
+      </linearGradient>
+      <radialGradient id="glow" cx=".5" cy=".5" r=".5">
+        <stop offset="0" stop-color="#fff9d9"/><stop offset="1" stop-color="#ffb98d" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="water" x1="0" y1="0" x2=".15" y2="1">
+        <stop offset="0" stop-color="#edbfca"/><stop offset=".5" stop-color="#abb9ed"/><stop offset="1" stop-color="#758bcb"/>
+      </linearGradient>
+    </defs>
+    <rect x="0" y="0" width="400" height="750" fill="url(#sky)"/>
+    <circle cx="265" cy="474" r="161" fill="url(#glow)"/>
+    <circle cx="265" cy="474" r="29" fill="#fff9d6"/>
+    <g fill="#ffffff" fill-opacity=".4">
+      <path d="M-20 194Q66 180 90 191C112 192 150 210 195 208Q74 214 -20 198M399 305Q304 296 241 329Q209 342 101 345Q241 354 291 332Q335 316 399 317M-10 378Q77 364 145 401Q101 386 -10 393"/>
+    </g>
+    <path d="M0 476L65 458L107 485L158 470L209 499L236 506L283 504L333 476L400 446V553H0Z" fill="#c69fbd"/>
+    <path d="M0 440L27 455L63 467L82 486L124 494L151 507L201 518L272 517L325 501L400 463V550H0Z" fill="#998dbe"/>
+    <path d="M0 462L44 478L66 493L91 498L135 519L156 523L198 527H311L400 490V554H0Z" fill="#6e79ae"/>
+    <rect x="0" y="527" width="400" height="223" fill="url(#water)"/>
+    <path d="M0 506L32 517L71 523L81 530L123 533L0 536ZM400 459L373 477L351 509L334 515L319 524L296 528L400 531Z M0 568L44 576L58 592L123 608L167 633L0 663ZM400 566L374 586L366 600L319 626L303 642L400 677Z" fill="#53699c"/>
+    <path d="M150 518L137 542H150Z M153 524L164 542H153Z" fill="#fff8df"/>
+    <path d="M134 545H167L161 550H141Z M151 515V545" fill="#344975" stroke="#344975" stroke-width="1"/>
+    <path d="M74 439q7 -2 10 4q3 -8 12 -8M101 424q6 -1 8 4q3 -6 9 -7M118 446q5 0 7 4q2 -5 7 -6 M140 553H162M145 556H159M143 560H155" fill="none" stroke="#6a587a" stroke-opacity=".77" stroke-width="1"/>
+    <path d="M186 533h115m-50 8h41m-70 3h32m12 8h47m-87 5h35m-74 13h60m37 0h37m-133 22h37m66-2h57 M0 542H96m25 11h78m92-13h109M51 581h110m-14 6h44m11 17h67m54-40h77M6 613h145" fill="none" stroke="#fff4d4" stroke-opacity=".67" stroke-width="1"/>
+  </svg>`;
+  document.querySelectorAll('.scenery').forEach(el => { el.innerHTML = SCENE; });
+
+  const btn = document.getElementById('themeBtn');
+  let light = false;
+  btn.addEventListener('click', () => {
+    light = !light;
+    document.querySelectorAll('.phone').forEach(p => p.classList.toggle('light', light));
+    btn.textContent = light ? '切换深色主题' : '切换浅色主题';
+  });
+</script>
+</body>
+</html>

@@ -21,10 +21,11 @@ object GenStats {
     // Only the generation worker writes these values. No polling or log parsing.
     private var stages = JSONObject()
     fun now() = SystemClock.elapsedRealtime()
-    fun record(stage: String, start: Long, tokens: Int? = null, end: Long = now()) {
+    fun record(stage: String, start: Long, tokens: Int? = null, end: Long = now(), tag: String? = null) {
         if (t0 == 0L) return
         stages.put(stage + "_ms", (end - start).coerceAtLeast(0L))
         if (tokens != null) stages.put("tokens", tokens)
+        if (!tag.isNullOrEmpty()) stages.put(stage + "_tag", tag)
     }
 
     private fun battery(ctx: Context): Float? =

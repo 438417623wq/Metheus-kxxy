@@ -39,6 +39,7 @@ object LocalApi {
               val loras: List<Pair<String, Int>>? = null)
     /** One request's picture: [png] (the saved file, with its settings in it) or [err], when [latch] opens */
     class Task {
+        internal var chat = false
         internal var ticket: TavernTicket? = null
         internal var file: java.io.File? = null
         internal var options: Kxxy? = null
@@ -133,9 +134,10 @@ object LocalApi {
                 "Draws with the model, LoRAs and steps on ${BuildConfig.APP_NAME}'s screen.\n", "text/plain")
             path.startsWith("/tavern/") -> tavernRoute(method, path, body, out)
             get && path == "/status" -> send(out, 200, JSONObject().put("status", "ok").put("app", BuildConfig.APP_NAME).put("version", BuildConfig.VERSION_NAME)
-                .put("port", port).put("tavern", 1).put("accelerated", act?.prefs?.getBoolean("tavern_acceleration", false) == true).put("activity", act?.apiGo != null).put("busy", act?.running == true).put("generating", act?.running == true).toString())
+                .put("port", port).put("tavern", 2).put("accelerated", act?.prefs?.getBoolean("tavern_acceleration", false) == true).put("activity", act?.apiGo != null).put("busy", act?.running == true).put("generating", act?.running == true).toString())
             get && path == "/props" -> send(out, 200, (act?.apiProps?.invoke() ?: JSONObject()).toString())
-            get && path == "/last.png" -> { val f = act?.lastFile?.takeIf { it.isFile }
+            // Chat images can include private descriptions in their PNG metadata.
+            get && path == "/last.png" -> { val f = act?.lastFile?.takeIf { it.isFile && !it.name.startsWith("chat_") }
                 if (f == null) send(out, 404, err("no picture yet")) else { val b = f.readBytes()
                     out.write(head(200, "image/png", b.size.toLong()).toByteArray(Charsets.ISO_8859_1)); out.write(b); out.flush() } }
             get && (path == "/health" || path == "/internal/ping") -> send(out, 200, JSONObject().put("status", "ok").put("model", modelName()).toString())
@@ -157,11 +159,13 @@ object LocalApi {
         }
     }
 
+    internal fun peekQueuedPrompts(limit: Int = 3): List<String> = tavern.peekQueued(limit)
+
     private val tavern = TavernQueue { ticket ->
         // A manual drawing or export can finish first. Never start two engines.
         while (!ticket.done && on) {
-            val t = begin(Req(ticket.prompt, 0, 0, null), ticket)
-            if (t.err == BUSY) { Thread.sleep(100); continue }
+            val t = begin(Req(ticket.prompt, ticket.width, ticket.height, ticket.seedParam, ticket.steps, ticket.model, ticket.loras), ticket)
+            if (t.err == BUSY) { Thread.sleep(15); continue }
             t.latch.await()
             ticket.finish(t.file, t.err, t.seed, t.w, t.h)
             break
@@ -222,11 +226,11 @@ object LocalApi {
         if (history != null) { history.remove("file"); return send(out, 200, history.toString()) }
         val ticket = when {
             post && action == "submit" -> {
-                val prompt = obj?.optString("prompt")?.trim().orEmpty()
-                if (prompt.isEmpty() || prompt.length > 32768) return fail(400, "invalid prompt")
+                val req = parse(body) ?: return fail(400, "invalid prompt")
+                if (req.prompt.length > 32768) return fail(400, "invalid prompt")
                 if (!on || act == null) return fail(503, "app unavailable")
-                val job = tavern.submit(id, prompt) ?: return fail(429, "queue full")
-                if (job.prompt != prompt) return fail(409, "different prompt")
+                val job = tavern.submit(id, req.prompt, req.w, req.h, req.seed, req.steps, req.model, req.loras) ?: return fail(429, "queue full")
+                if (job.prompt != req.prompt) return fail(409, "different prompt")
                 if (existing == null) remember(job)
                 job
             }
@@ -293,7 +297,7 @@ object LocalApi {
                 when {
                     ticket?.done == true || !on -> t.fail("stopped")
                     act !== a || go == null -> t.fail("Open the main screen")
-                    a.running || a.exporting || a.apiTask != null -> t.fail(BUSY)
+                    a.running || a.exporting || a.apiTask != null || a.chatWindow?.busy == true -> t.fail(BUSY)
                     else -> {
                         a.apiTask = t
                         val error = runCatching { go(r) }.getOrElse { it.message ?: it.javaClass.simpleName }

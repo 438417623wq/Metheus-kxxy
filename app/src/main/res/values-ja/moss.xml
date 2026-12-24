@@ -1,0 +1,4 @@
+<resources>
+    <string name="kxxy_moss_v81">v81 融合カーネル</string>
+    <string name="kxxy_moss_v81_hint">バックボーン高速化が必要です。初回に精度と速度を確認し、エラー時や高速化できない場合は元のカーネルに戻ります。</string>
+</resources>

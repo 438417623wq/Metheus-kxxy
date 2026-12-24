@@ -1,0 +1,4 @@
+<resources>
+    <string name="chat">Chat</string>
+    <string name="chat_hint">Show Chat beside Album on the home screen. Switching off keeps local models and conversations.</string>
+</resources>

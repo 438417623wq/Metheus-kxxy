@@ -75,4 +75,15 @@ class TavernQueueTest {
         val one = queue.submit("one", "first")!!; val two = queue.submit("two", "second")!!; done.expect()
         assertEquals("failed", one.state); assertEquals("done", two.state)
     }
+    @Test fun submitPreservesOptionalGenerationOverrides() {
+        var got: TavernTicket? = null
+        val done = CountDownLatch(1)
+        val queue = TavernQueue { t -> got = t; t.finish(File(t.id), null, 42, 768, 512); done.countDown() }
+        val t = queue.submit("p1", "sunset", width = 768, height = 512, seed = 42L, steps = 4, model = "moss", loras = listOf("a" to 80))!!
+        done.expect()
+        assertSame(t, got)
+        assertEquals(768, t.width); assertEquals(512, t.height); assertEquals(42L, t.seedParam)
+        assertEquals(4, t.steps); assertEquals("moss", t.model); assertEquals(listOf("a" to 80), t.loras)
+        assertEquals(768, t.snapshot().getInt("width")); assertEquals("42", t.snapshot().getString("seed"))
+    }
 }

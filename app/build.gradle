@@ -15,8 +15,9 @@ android {
         def appName = "Metheus kxxy"
         resValue "string", "app_name", appName
         buildConfigField "String", "APP_NAME", '"' + appName + '"'
-        versionCode 1400
-        versionName "0.14.0"
+        buildConfigField 'boolean', 'MOSS_BENCH', (project.findProperty('mossBench') == 'true').toString()
+        versionCode 1903
+        versionName "0.19.3"
         ndk { abiFilters 'arm64-v8a' }
     }
     // Keep the release identity across checkouts. Allow the project-local config on other machines.
@@ -68,6 +69,7 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            keepDebugSymbols += ['**/libggml-htp-*.so', '**/libadreno-opencl-kernels.so', '**/libmoss_skel_v81.so']
         }
     }
 

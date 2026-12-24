@@ -1,0 +1,4 @@
+<resources>
+    <string name="kxxy_moss_v81">v81 融合核心</string>
+    <string name="kxxy_moss_v81_hint">需開啟主幹加速。首張驗證較慢，出錯或未提速時使用原版。</string>
+</resources>

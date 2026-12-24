@@ -7,14 +7,15 @@ come with the app or that the app downloads. The models' own licenses and notice
 1. SOFTWARE IN THE APP (the APK)
    - ONNX Runtime 1.26.0 (libonnxruntime.so and its Java part): Copyright (c) Microsoft Corporation, MIT. The notices of the third-party
      code inside it are in ONNXRUNTIME_NOTICES.txt (its ThirdPartyNotices.txt, shown under its own heading in the license screen).
-   - llama.cpp and ggml (libllamacomp.so, libggml*.so): Copyright (c) 2023-2026 The ggml authors, MIT.
+   - llama.cpp and ggml (libllamacomp.so, libchatcompletion.so b13559, libggml*.so): Copyright (c) 2023-2026 The ggml authors, MIT.
    - yue2.cpp (libyuesynth.so): Copyright (c) 2023-2026 The yue2.cpp authors, MIT.
    - Code in the app follows ComfyUI's (https://github.com/comfyanonymous/ComfyUI), GPL-3.0, Copyright the ComfyUI authors: the samplers and noise
      schedules, and Anima's position table among the places the source comments name. Its "uni_pc" sampler, which Metheus's follows, is in turn
      taken and modified from UniPC (Wenliang Zhao and others, https://github.com/wl-zhao/UniPC).
    - AndroidX Core and the AndroidX libraries it needs, the Kotlin standard library, kotlinx.coroutines: Copyright The Android Open Source Project /
      JetBrains s.r.o. and Kotlin contributors, Apache-2.0.
-   - The Metheus engine (libkengine.so, libkblock.so, libkconv.so and the DSP libraries libkengine_skel_v*.so): Metheus's own code, GPL-3.0 with the
+   - The Metheus engine (libkengine.so, libkblock.so, libkconv.so, the optional Kengine-based MOSS host libmosscore.so
+     and the DSP libraries libkengine_skel_v*.so): Metheus's own code, GPL-3.0 with the
      additional permission in LICENSE.NOTE.md. It talks to the phone's own DSP system interfaces (FastRPC, QuRT, HAP).
      Its HMX instruction forms (fp16 and W8A8 INT8) and W8A8 scheme, DMA descriptor format and DSP power request values follow llama.cpp's Hexagon backend
      (ggml-hexagon, Copyright (c) 2023-2026 The ggml authors, MIT); its FastRPC interface follows quic/fastrpc

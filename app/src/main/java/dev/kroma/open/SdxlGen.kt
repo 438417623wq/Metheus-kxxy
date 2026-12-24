@@ -39,6 +39,16 @@ class SdxlGen(private val root: File, private val log: (String) -> Unit, custom:
         }
     }
 
+    // SDXL's native UNet is single-call. Its two CLIP sessions can be shared.
+    private class Clips(val l: OrtSession, val g: OrtSession) : AutoCloseable {
+        override fun close() { try { l.close() } finally { g.close() } }
+    }
+    private fun openClips(): Clips = Resident.open("sdxl-clips",te,0,0,0,null) {
+        fun load(name: String) = opts().use { env.createSession(File(te,name).absolutePath,it) }
+        val l = load("clip_l.onnx")
+        try { Clips(l,load("clip_g.onnx")) } catch (e: Throwable) { l.close(); throw e }
+    } as Clips
+    internal fun warmClips() { Resident.park(openClips()) }
     private fun opts() = OrtSession.SessionOptions().apply { setIntraOpNumThreads(4); setMemoryPatternOptimization(false); setCPUArenaAllocator(false)
         addConfigEntry("session.disable_prepacking", "1") }
 
@@ -58,7 +68,13 @@ class SdxlGen(private val root: File, private val log: (String) -> Unit, custom:
         val texts = listOf(prompt, negative); val cl = texts.map { tok.chunks77(it, ClipTok.END) }; val cg = texts.map { tok.chunks77(it, 0) }
         val k = cl.maxOf { it.size }; val C = (77 * k + 31) / 32 * 32; val ctx = FloatArray(2 * C * 2048)
         val t0 = System.currentTimeMillis()
-        env.createSession(File(te, "clip_l.onnx").absolutePath, opts()).use { l ->
+        val clips = if (Resident.enabled) openClips() else null
+        fun useClip(session: OrtSession?, name: String, block: (OrtSession) -> Unit) {
+            if (session != null) block(session)
+            else opts().use { env.createSession(File(te,name).absolutePath,it).use(block) }
+        }
+        try {
+        useClip(clips?.l,"clip_l.onnx") { l ->
             for (c in 0..1) for (q in 0 until k) {
                 if (stop()) throw InterruptedException("stopped"); val ids = cl[c][q % cl[c].size]
                 OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1, 77)).use { t -> l.run(mapOf("ids" to t)).use { r ->
@@ -66,7 +82,7 @@ class SdxlGen(private val root: File, private val log: (String) -> Unit, custom:
                     for (i in 0 until 77) for (j in 0 until 768) ctx[(c * C + q * 77 + i) * 2048 + j] = hb.get(i * 768 + j) } }
             }
         }
-        env.createSession(File(te, "clip_g.onnx").absolutePath, opts()).use { g ->
+        useClip(clips?.g,"clip_g.onnx") { g ->
             for (c in 0..1) for (q in 0 until k) {
                 if (stop()) throw InterruptedException("stopped"); val ids = cg[c][q % cg[c].size]
                 OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1, 77)).use { t -> g.run(mapOf("ids" to t)).use { r ->
@@ -75,6 +91,7 @@ class SdxlGen(private val root: File, private val log: (String) -> Unit, custom:
                     if (q == 0) { val pb = (r[1] as OnnxTensor).floatBuffer; for (j in 0 until 1280) y[c * 2816 + j] = pb.get(j); System.arraycopy(se, 0, y, c * 2816 + 1280, 1536) } } }
             }
         }
+        } finally { Resident.park(clips) }
         val tokens = cl.first().sumOf { ids -> ids.drop(1).takeWhile { it != ClipTok.END.toLong() }.size }
         log("  text clip L+G ${(System.currentTimeMillis() - t0) / 1000.0}s" + if (k > 1) " · $k chunks of 75 tokens" else "")
         return Features(ctx, tokens, y)

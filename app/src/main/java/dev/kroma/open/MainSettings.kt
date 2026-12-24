@@ -109,8 +109,8 @@ internal fun MainActivity.storageCard(): View {
             // the LoRA-baked weights: beside the bundle's engine and beside each imported model's
             val bakedAt = ModelKind.entries.map { File(models.root, "${it.id}_bundle") to it.id } + Custom.list(models.root).map { it.dir to it.kind }
             for (k in ModelKind.entries) { val baked = bakedAt.filter { it.second == k.id }
-                .map { File(it.first, "engine_lora") }.filter { it.isDirectory }.map { d -> val b = size(d)
-                    Triple((d.parentFile?.name ?: "") + "  ·  " + tr(R.string.lora_merged_into_the_weights_made), b,
+                .flatMap { listOf(File(it.first, "engine_lora"), File(it.first, "engine_i8"), File(it.first, "engine_w4a8")) }.filter { it.isDirectory }.map { d -> val b = size(d)
+                    Triple((d.parentFile?.name ?: "") + " (" + d.name + ")  ·  " + tr(R.string.lora_merged_into_the_weights_made), b,
                         { ask(d.parentFile?.name ?: "", b) { d.deleteRecursively(); Logs.add("baked lora deleted"); fill() } }) }
             // and the other copies a LoRA set leaves: Krea 2's text and outer parts rewritten with it (krea/*_lora.onnx, the text one
             // several GB), several LoRAs merged into one folder (lora/<model>/.merged), SDXL's runtime blobs (in the cache). Each is
@@ -369,7 +369,217 @@ internal fun MainActivity.kxxySettings(tavern: View, stopTavern: () -> Unit): Vi
         prefs.edit().putBoolean(Kxxy.DETAILS, on).apply()
         on
     }.view
-    val panel = card(fixed, original, hint, details, note(tr(R.string.kxxy_details_hint), 12f), residentSettings(), tavern)
+    val chat = toggle(tr(R.string.chat), prefs.getBoolean(Kxxy.CHAT, false)) { on ->
+        prefs.edit().putBoolean(Kxxy.CHAT, on).apply(); if (!on) ChatRuntime.release()
+        refreshChatEntry?.invoke()
+        on
+    }.view
+    val optimization = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; background = round(FIELD, 14)
+        setPadding(px(14), px(11), px(14), px(11))
+        addView(text(tr(R.string.kxxy_optimization_title), 14f, true))
+        addView(note(tr(R.string.kxxy_optimization_hint), 12f))
+        val v81Fast = toggle(tr(R.string.kxxy_moss_v81_fast), prefs.getBoolean(Kxxy.MOSS_V81_FAST, true)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_V81_FAST, on).apply()
+            MossCore.allowV81Fast = on
+            if (!on) MossCore.clearCalibrationCache()
+            Resident.mossModeChanged()
+            on
+        }.view
+        val v81Vae = toggle(tr(R.string.kxxy_moss_v81_vae), prefs.getBoolean(Kxxy.MOSS_V81_VAE, true)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_V81_VAE, on).apply()
+            MossCore.allowV81Vae = on
+            if (!on) MossCore.vdecDrop()
+            on
+        }.view
+        val v81Cache = toggle(tr(R.string.kxxy_moss_v81_cache), prefs.getBoolean(Kxxy.MOSS_V81_CACHE, true)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_V81_CACHE, on).apply()
+            MossCore.allowV81Cache = on
+            if (!on) MossCore.clearCalibrationCache()
+            on
+        }.view
+        fun syncV81Children(fusionReady: Boolean) {
+            v81Fast.isEnabled = fusionReady
+            v81Vae.isEnabled = fusionReady
+            v81Cache.isEnabled = fusionReady
+        }
+        val fusion = toggle(tr(R.string.kxxy_moss_v81), prefs.getBoolean(Kxxy.MOSS_V81, false)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_V81, on).apply()
+            syncV81Children(on)
+            if (!on) MossCore.vdecDrop()
+            Resident.mossModeChanged()
+            on
+        }.view
+        val core = toggle(tr(R.string.kxxy_moss_core), prefs.getBoolean(Kxxy.MOSS_CORE, false)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_CORE, on).apply()
+            fusion.isEnabled = on
+            syncV81Children(on && fusion.isChecked)
+            Resident.mossModeChanged()
+            on
+        }.view
+        val native = toggle(tr(R.string.kxxy_moss_native), prefs.getBoolean(Kxxy.MOSS_NATIVE, false)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_NATIVE, on).apply()
+            core.isEnabled = on
+            fusion.isEnabled = on && core.isChecked
+            syncV81Children(fusion.isEnabled && fusion.isChecked)
+            Resident.mossModeChanged()
+            on
+        }.view.apply { isEnabled = prefs.getBoolean(Kxxy.MOSS_FAST, true) }
+        addView(toggle(tr(R.string.kxxy_moss_fast), prefs.getBoolean(Kxxy.MOSS_FAST, true)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_FAST, on).apply()
+            native.isEnabled = on
+            core.isEnabled = on && native.isChecked
+            fusion.isEnabled = core.isEnabled && core.isChecked
+            syncV81Children(fusion.isEnabled && fusion.isChecked)
+            Resident.mossModeChanged()
+            on
+        }.view)
+        addView(note(tr(R.string.kxxy_moss_fast_hint), 12f))
+        addView(native)
+        addView(note(tr(R.string.kxxy_moss_native_hint), 12f))
+        core.isEnabled = native.isEnabled && native.isChecked
+        addView(core)
+        addView(note(tr(R.string.kxxy_moss_core_hint), 12f))
+        fusion.isEnabled = core.isEnabled && core.isChecked
+        addView(fusion)
+        addView(note(tr(R.string.kxxy_moss_v81_hint), 12f))
+        syncV81Children(fusion.isEnabled && fusion.isChecked)
+        addView(v81Fast)
+        addView(note(tr(R.string.kxxy_moss_v81_fast_hint), 12f))
+        addView(v81Vae)
+        addView(note(tr(R.string.kxxy_moss_v81_vae_hint), 12f))
+        addView(v81Cache)
+        addView(note(tr(R.string.kxxy_moss_v81_cache_hint), 12f))
+        addView(note(tr(R.string.kxxy_moss_v81_auto_hint), 12f))
+        addView(toggle(tr(R.string.kxxy_moss_eco_power), prefs.getBoolean(Kxxy.MOSS_ECO_POWER, false)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_ECO_POWER, on).apply()
+            MossCore.setEcoPower(on)
+            MossQte.setEcoPower(on)
+            on
+        }.view)
+        addView(note(tr(R.string.kxxy_moss_eco_power_hint), 12f))
+        addView(toggle(tr(R.string.kxxy_moss_auto_bake), prefs.getBoolean(Kxxy.MOSS_AUTO_BAKE, false)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_AUTO_BAKE, on).apply()
+            Resident.mossModeChanged()
+            on
+        }.view)
+        addView(note(tr(R.string.kxxy_moss_auto_bake_hint), 12f))
+        lateinit var int8Switch: Toggle
+        lateinit var w4a8Switch: Toggle
+        int8Switch = toggle(tr(R.string.kxxy_moss_int8), prefs.getBoolean(Kxxy.MOSS_INT8, false)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_INT8, on).apply()
+            if (on && prefs.getBoolean(Kxxy.MOSS_W4A8, false)) {
+                prefs.edit().putBoolean(Kxxy.MOSS_W4A8, false).apply()
+                w4a8Switch.set(false)
+            }
+            Resident.mossModeChanged()
+            on
+        }
+        w4a8Switch = toggle(tr(R.string.kxxy_moss_w4a8), prefs.getBoolean(Kxxy.MOSS_W4A8, false)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_W4A8, on).apply()
+            if (on && prefs.getBoolean(Kxxy.MOSS_INT8, false)) {
+                prefs.edit().putBoolean(Kxxy.MOSS_INT8, false).apply()
+                int8Switch.set(false)
+            }
+            Resident.mossModeChanged()
+            on
+        }
+        addView(int8Switch.view)
+        addView(note(tr(R.string.kxxy_moss_int8_hint), 12f))
+        addView(w4a8Switch.view)
+        addView(note(tr(R.string.kxxy_moss_w4a8_hint), 12f))
+        addView(toggle(tr(R.string.kxxy_moss_full_res), prefs.getBoolean(Kxxy.MOSS_FULL_RES, true)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_FULL_RES, on).apply()
+            Resident.mossModeChanged()
+            on
+        }.view)
+        addView(note(tr(R.string.kxxy_moss_full_res_hint), 12f))
+        addView(toggle(tr(R.string.kxxy_moss_teacache), prefs.getBoolean(Kxxy.MOSS_TEACACHE, false)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_TEACACHE, on).apply()
+            on
+        }.view)
+        addView(note(tr(R.string.kxxy_moss_teacache_hint), 12f))
+        addView(toggle(tr(R.string.kxxy_moss_coarse_step), prefs.getBoolean(Kxxy.MOSS_COARSE_STEP, false)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_COARSE_STEP, on).apply()
+            on
+        }.view)
+        addView(note(tr(R.string.kxxy_moss_coarse_step_hint), 12f))
+        val qtePrefix = toggle(tr(R.string.kxxy_moss_qte_prefix), prefs.getBoolean(Kxxy.MOSS_QTE_PREFIX, true)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_QTE_PREFIX, on).apply()
+            on
+        }.view.apply { isEnabled = prefs.getBoolean(Kxxy.MOSS_QTE, true) }
+        val qteBatch = toggle(tr(R.string.kxxy_moss_qte_batch), prefs.getBoolean(Kxxy.MOSS_QTE_BATCH, true)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_QTE_BATCH, on).apply()
+            on
+        }.view.apply { isEnabled = prefs.getBoolean(Kxxy.MOSS_QTE, true) }
+        val qteRefineCache = toggle(tr(R.string.kxxy_moss_qte_refine_cache), prefs.getBoolean(Kxxy.MOSS_QTE_REFINE_CACHE, true)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_QTE_REFINE_CACHE, on).apply()
+            if (!on) MossQte.trimResident()
+            on
+        }.view
+        val qteRefine = toggle(tr(R.string.kxxy_moss_qte_refine), prefs.getBoolean(Kxxy.MOSS_QTE_REFINE, true)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_QTE_REFINE, on).apply()
+            qteRefineCache.isEnabled = on
+            on
+        }.view.apply { isEnabled = prefs.getBoolean(Kxxy.MOSS_QTE, true) }
+        val qteW5 = toggle(tr(R.string.kxxy_moss_qte_w5a8), prefs.getBoolean(Kxxy.MOSS_QTE_W5A8, false)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_QTE_W5A8, on).apply()
+            Resident.releaseQte()
+            on
+        }.view.apply { isEnabled = prefs.getBoolean(Kxxy.MOSS_QTE, true) }
+        qteRefineCache.isEnabled = qteRefine.isEnabled && qteRefine.isChecked
+        addView(toggle(tr(R.string.kxxy_moss_qte), prefs.getBoolean(Kxxy.MOSS_QTE, true)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_QTE, on).apply()
+            qtePrefix.isEnabled = on
+            qteBatch.isEnabled = on
+            qteRefine.isEnabled = on
+            qteW5.isEnabled = on
+            qteRefineCache.isEnabled = on && qteRefine.isChecked
+            if (!on) Resident.releaseQte()
+            on
+        }.view)
+        addView(note(tr(R.string.kxxy_moss_qte_hint), 12f))
+        addView(toggle(tr(R.string.kxxy_moss_qte_q4), prefs.getBoolean(Kxxy.MOSS_QTE_Q4, false)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_QTE_Q4, on).apply()
+            Resident.releaseQte()
+            on
+        }.view)
+        addView(note(tr(R.string.kxxy_moss_qte_q4_hint), 12f))
+        addView(qteW5)
+        addView(note(tr(R.string.kxxy_moss_qte_w5a8_hint), 12f))
+        addView(qtePrefix)
+        addView(note(tr(R.string.kxxy_moss_qte_prefix_hint), 12f))
+        addView(qteBatch)
+        addView(note(tr(R.string.kxxy_moss_qte_batch_hint), 12f))
+        addView(qteRefine)
+        addView(note(tr(R.string.kxxy_moss_qte_refine_hint), 12f))
+        addView(qteRefineCache)
+        addView(note(tr(R.string.kxxy_moss_qte_refine_cache_hint), 12f))
+        addView(toggle(tr(R.string.kxxy_moss_pipeline), prefs.getBoolean(Kxxy.MOSS_PIPELINE, true)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_PIPELINE, on).apply()
+            on
+        }.view)
+        addView(note(tr(R.string.kxxy_moss_pipeline_hint), 12f))
+        addView(toggle(tr(R.string.kxxy_moss_partial_unmap), prefs.getBoolean(Kxxy.MOSS_PARTIAL_UNMAP, true)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_PARTIAL_UNMAP, on).apply()
+            on
+        }.view)
+        addView(note(tr(R.string.kxxy_moss_partial_unmap_hint), 12f))
+        addView(toggle(tr(R.string.kxxy_moss_preencode), prefs.getBoolean(Kxxy.MOSS_PREENCODE, false)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_PREENCODE, on).apply()
+            if (!on) MossPrewarm.cancel()
+            on
+        }.view)
+        addView(note(tr(R.string.kxxy_moss_preencode_hint), 12f))
+        addView(toggle(tr(R.string.kxxy_moss_turbo_ui), prefs.getBoolean(Kxxy.MOSS_TURBO_UI, false)) { on ->
+            prefs.edit().putBoolean(Kxxy.MOSS_TURBO_UI, on).apply()
+            on
+        }.view)
+        addView(note(tr(R.string.kxxy_moss_turbo_ui_hint), 12f))
+        addView(note(tr(R.string.kxxy_moss_builtin_note), 12f))
+    }
+    val panel = card(fixed, original, hint, details, note(tr(R.string.kxxy_details_hint), 12f), residentSettings(), optimization,
+        chat, note(tr(R.string.chat_hint), 12f), tavern)
     val title = text("", 15f, true).apply {
         gravity = Gravity.CENTER_VERTICAL; setPadding(px(16), 0, px(6), 0)
         background = ripple(round(FIELD, 14)); isFocusable = true
@@ -386,8 +596,8 @@ internal fun MainActivity.kxxySettings(tavern: View, stopTavern: () -> Unit): Vi
     }
     val master = toggle("", options.enabled) { on ->
         prefs.edit().putBoolean(Kxxy.ENABLED, on).apply()
-        if (!on) { Resident.release(); stopTavern() }
-        render(on); refreshKxxy?.invoke()
+        if (!on) { Resident.release(); ChatRuntime.release(); stopTavern() }
+        render(on); refreshKxxy?.invoke(); refreshChatEntry?.invoke()
         on
     }.view.apply { contentDescription = tr(R.string.kxxy_title) }
     val header = LinearLayout(this).apply {

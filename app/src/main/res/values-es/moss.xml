@@ -1,0 +1,4 @@
+<resources>
+    <string name="kxxy_moss_v81">Núcleo fusionado v81</string>
+    <string name="kxxy_moss_v81_hint">Requiere aceleración del modelo base. La primera imagen comprueba la precisión y la velocidad. Vuelve al núcleo original si hay errores o si no mejora la velocidad.</string>
+</resources>

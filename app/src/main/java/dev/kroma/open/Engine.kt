@@ -36,19 +36,20 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
             else -> "the LoRAs could not be loaded ($code)"
         }
         /** Runs [step] while reporting each finished block to [onBlock] (polled: the engine counts, the DSP calls back to no one). */
-        fun <T> withProgress(progress: () -> Int, blocks: Int, onBlock: (Int) -> Unit, step: () -> T): T {
+        fun <T> withProgress(progress: () -> Int, blocks: Int, onBlock: (Int) -> Unit, pollMs: Long = 100L, step: () -> T): T {
             val poll = Thread {
                 var last = 0
-                try { while (true) { val p = progress(); if (p in (last + 1) until blocks) { last = p; onBlock(p) }; Thread.sleep(100) } } catch (_: InterruptedException) {}
+                try { while (true) { val p = progress(); if (p in (last + 1) until blocks) { last = p; onBlock(p) }; Thread.sleep(pollMs) } } catch (_: InterruptedException) {}
             }.apply { isDaemon = true; start() }
             try { return step() } finally { poll.interrupt(); poll.join(500) }
         }
         /** (blocks baked, blocks) while a LoRA is baked into the weights, from the opening thread; set by the screen */
         @Volatile var onBake: ((Int, Int) -> Unit)? = null
-        private fun <T> baking(nb: Int, bake: () -> T): T {
+        internal fun <T> bakingWith(progress: () -> Int, nb: Int, bake: () -> T): T {
             onBake?.invoke(0, nb)
-            try { return withProgress({ nBakeProgress() }, nb, { b -> onBake?.invoke(b, nb) }, bake) } finally { onBake?.invoke(nb, nb) }
+            try { return withProgress(progress, nb, { b -> onBake?.invoke(b, nb) }, step = bake) } finally { onBake?.invoke(nb, nb) }
         }
+        private fun <T> baking(nb: Int, bake: () -> T): T = bakingWith({ nBakeProgress() }, nb, bake)
         private val loaded = runCatching { System.loadLibrary("kengine") }.isSuccess
         /** the screen's part while the DSP is waited for ([dspRetry]): the seconds of the next wait (0 when the wait is over); false: stop waiting */
         @Volatile var onWait: ((Int) -> Boolean)? = null
@@ -190,36 +191,97 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
         @JvmStatic private external fun nProgress(h: Long): Int
         @JvmStatic private external fun nBakeProgress(): Int
         /** the block loops stop before their next block (true), or run on (false: cleared as a run starts) */
-        fun abort(on: Boolean) { if (loaded) runCatching { nAbort(if (on) 1 else 0) } }
+        fun abort(on: Boolean) {
+            if (loaded) runCatching { nAbort(if (on) 1 else 0) }
+            MossCore.abort(on)
+            MossQte.abort(on)
+        }
         /** the VAE decoder's kept DSP session let go at the end of a run of pictures (kept, the DSP process lived as long as the app and
          *  filled up: SDXL's VAE failed with 0xe after Anima and SDXL in one app process) */
-        fun vdecDrop() { if (loaded) runCatching { nVdecDrop() } }
+        fun vdecDrop() { if (loaded) runCatching { nVdecDrop() }; MossCore.vdecDrop() }
         @JvmStatic private external fun nVdecDrop()
         @JvmStatic private external fun nAbort(on: Int)
         @JvmStatic private external fun nK2Progress(h: Long): Int
 
         /** Krea 2's 28 blocks on the DSP (kconv's files in [dir]), for a sequence of [tokens] rows; null when it cannot run here */
-        fun openK2(dir: File, tokens: Int, lora: File? = null, strength: Float = 1f, log: (String) -> Unit = {}, set: File? = null): K2? =
-            Resident.open("k2", dir, tokens, 0, 0, set) { newK2(dir, tokens, lora, strength, log, set) } as K2?
+        fun openK2(dir: File, tokens: Int, lora: File? = null, strength: Float = 1f, log: (String) -> Unit = {}, set: File? = null,
+                   fullMoss: Boolean = false, fusionV81: Boolean = false, autoBake: Boolean = false, int8Mode: Boolean = false,
+                   w4a8Mode: Boolean = false): K2? {
+            val kind = if (fullMoss) MossCore.engineKind(Resident.enabled, Advanced.diagLog, tokens,
+                android.os.Build.SOC_MODEL, android.os.Build.MODEL, fusionV81) else "k2"
+            var useDir = dir
+            var useSet = set
+            val wantW4a8 = w4a8Mode && kind == "moss-v81"
+            var bakedW4a8 = false
+            if ((wantW4a8 || int8Mode || (autoBake && set != null)) && File(dir, "moss.txt").isFile && !File(dir, "klein.txt").exists()) {
+                val targetFmt = when {
+                    wantW4a8 -> 4
+                    int8Mode -> 3
+                    else -> 2
+                }
+                MossCore.bake(dir, set, targetFmt, log)?.let { baked ->
+                    useDir = baked
+                    useSet = null
+                    bakedW4a8 = wantW4a8
+                }
+            }
+            // One v81 session holds activation and RoPE buffers for all three shortcut tiers.
+            val keyRows = if (kind == "moss-v81") MossCore.reuseRows(tokens) else tokens
+            val opened = Resident.open(kind, useDir, keyRows, 0, 0, useSet) {
+                newK2(useDir, tokens, lora, strength, log, useSet, kind != "k2", kind == "moss-v81")
+            } as K2?
+            if (opened != null || !bakedW4a8) return opened
+            // W5A8 weights cannot be opened by the stock Q4 kernel; fall back cleanly to the original Q4 directory.
+            log("  moss w5a8: unavailable, falling back to Q4")
+            var fbDir = dir
+            var fbSet = set
+            if (autoBake && set != null && File(dir, "moss.txt").isFile && !File(dir, "klein.txt").exists()) {
+                MossCore.bake(dir, set, 2, log)?.let { baked ->
+                    fbDir = baked
+                    fbSet = null
+                }
+            }
+            return Resident.open(kind, fbDir, keyRows, 0, 0, fbSet) {
+                newK2(fbDir, tokens, lora, strength, log, fbSet, kind != "k2", kind == "moss-v81")
+            } as K2?
+        }
 
-        private fun newK2(dir: File, tokens: Int, lora: File?, strength: Float, log: (String) -> Unit, set: File?): K2? {
+        private fun newK2(dir: File, tokens: Int, lora: File?, strength: Float, log: (String) -> Unit, set: File?, experiment: Boolean, fusion: Boolean): K2? {
             val a = arch(Chip.detect()) ?: return null
             if (!loaded || !File(dir, "weights_b0.f16").exists() || !File(dir, "params_b0.f32").exists()) return null
             val nb = generateSequence(0) { it + 1 }.takeWhile { File(dir, "weights_b$it.f16").exists() }.count()
             // blocks kept in memory: what MemAvailable leaves after 3.5GB for the rest of the picture (VAE, text encoder, the
             // engine's own buffers); each one saves a 0.87GB read every step
-            val availMb = runCatching { File("/proc/meminfo").readLines().first { it.startsWith("MemAvailable") }.filter { it.isDigit() }.toLong() / 1024 }.getOrDefault(0L)
+            val availMb = MossCore.availableMb()
             val blockMb = File(dir, "weights_b0.f16").length() shr 20
+            val isMoss = File(dir, "moss.txt").isFile && !File(dir, "klein.txt").exists()
+            val isW4a8Dir = File(dir, "w4a8.txt").isFile
+            val sessionRows = if (fusion) MossCore.reuseRows(tokens) else tokens
             // and what the DSP can map: its address space is 32-bit. With fp16 blocks (870MB) at 832x1216 two kept blocks, the two
             // read buffers and the scratch came to 4GB and the fourth block's call failed with 0xe "Bad address" (on an 8 Gen 2
             // with 5.9GB free); three big buffers and the scratch (3.1GB) ran. So all of it stays under 3.3GB.
             val scrMb = when {
                 File(dir, "zimg.txt").isFile -> (tokens.toLong() * (3840 * 5 + 10240) * 2) shr 20
+                isMoss -> (tokens.toLong() * (3072 * 6 + 8192 + 3072) * 2) shr 20
                 // the engine's scratch per row (kengine.c nS: 6144*4 + 1536*2 + 16384) and its output rows (L x D fp16), as nK2Open counts them
                 else -> (tokens.toLong() * (6144 * 4 + 1536 * 2 + 16384 + 6144) * 2) shr 20
             }
             val dspRoom = if (blockMb <= 0) 0 else ((Resident.drawingBudgetMb() - scrMb - 2 * blockMb) / blockMb).toInt().coerceAtLeast(0)
+            // MossCore unmaps its DSP weight mappings before VAE decode, so its DiT DSP budget is the full 3.3GB window.
+            val coreDspRoom = MossCore.dspRoomFor(File(dir, "weights_b0.f16").length(), sessionRows)
             val nres = if (blockMb <= 0) 0 else minOf(((availMb - 3500) / blockMb).toInt(), dspRoom).coerceIn(0, nb)
+            val tryCore = experiment && nb == 42 && a == "v81" && lora == null && Resident.enabled
+            val memoryFallback = tryCore && availMb < MossCore.MIN_AVAILABLE_MB
+            if (tryCore) {
+                // The private host releases mapped weights before decoding. Its
+                // own memory floor is separate from stock's streaming budget.
+                MossCore.open(dir, set, tokens, availMb, minOf(nb, coreDspRoom), fusion, log)?.let { return it }
+            }
+            if (isW4a8Dir) {
+                // Never pass W5A8/W4A8-packed weights to the stock Q4 kernel (would decode as garbled RGB noise).
+                log("  moss w5a8: refused stock Q4 fallback")
+                return null
+            }
             log("  engine: $nres of $nb blocks kept in memory (${availMb}MB available)")
             // a LoRA baked into a copy of the 28 blocks (23GB): only with room for it, else the picture is made without the LoRA.
             // A set ([LoraSet]) is baked exactly, the blocks it does not touch linked, not copied; one that only changes the text
@@ -237,7 +299,7 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
                     if (lr < 0) { nK2Close(h0); loraError = runError(lr); log("  engine: ${loraError}"); return null }
                     log(if (lr > 0) "  engine: LoRAs as they run · $lr rank slots, no baking" else "  engine: no LoRA for the blocks")
                     File(dir.parentFile, "engine_lora").deleteRecursively()      // a baked copy from before is not needed now
-                    return K2(h0)
+                    return K2(h0, memoryFallback = memoryFallback)
                 }
                 if (blocks) {
                     val need = (0 until nb).sumOf { File(dir, "weights_b$it.f16").length() } + Custom.SPARE
@@ -264,7 +326,7 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
                 }
             }
             val h = dspRetry("engine") { nK2Open(a, dir.absolutePath, wdir, nb, tokens, nres, "") }
-            return if (h == 0L) null else K2(h)
+            return if (h == 0L) null else K2(h, memoryFallback = memoryFallback)
         }
         @JvmStatic private external fun nK2Open(arch: String, dir: String, wdir: String, nb: Int, tokens: Int, nres: Int, set: String): Long
         @JvmStatic private external fun nK2Linear(h: Long, aux: Long, woff: Long, n: Int, k: Int, x: FloatArray, m: Int, out: FloatArray): Int
@@ -452,10 +514,29 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
 
     class OpProf {
         private val sum = DoubleArray(8); private var count = 0
-        fun add(inc: Int = 1) { if (!loaded) return; val p = DoubleArray(8); nStepProf(p); if (p[0] > 0.0) { for (i in 0..7) sum[i] += p[i]; count += inc } }
+        private var moss = false
+        fun addMoss(stats: LongArray) {
+            if (stats.size < 30 || stats[0] <= 0) return
+            // kblock_k2run counters 7,3,10,12,8,9. Weight wait includes Q4
+            // expansion. Transpose and softmax are nested in attention.
+            val other = (stats[0] - stats[24] - stats[20] - stats[27] - stats[29]).coerceAtLeast(0)
+            val us = longArrayOf(stats[0], stats[24], stats[20], other, stats[27], stats[29], stats[25], stats[26])
+            for (i in us.indices) sum[i] += us[i] / 1e6
+            moss = true
+            count++
+        }
+        fun add(inc: Int = 1): Double? {
+            if (!loaded) return null
+            val p = DoubleArray(8); nStepProf(p)
+            if (!p[0].isFinite() || p[0] <= 0.0) return null
+            for (i in 0..7) sum[i] += p[i]
+            count += inc
+            return p[0]
+        }
         fun line(): String? = if (count <= 0) null else
-            "  dsp op avg/step: lin %.2fs · attn %.2fs (tr %.2f sm %.2f) · hvx %.2fs · wait dma %.2f post %.2fs".format(
-                sum[1] / count, sum[2] / count, sum[6] / count, sum[7] / count, sum[3] / count, sum[4] / count, sum[5] / count)
+            ("  dsp op avg/step: lin %.2fs · attn %.2fs (tr %.2f sm %.2f) · " +
+                if (moss) "hvx+other %.2fs · wait weights %.2f post %.2fs" else "hvx %.2fs · wait dma %.2f post %.2fs").format(
+                java.util.Locale.ROOT, sum[1] / count, sum[2] / count, sum[6] / count, sum[7] / count, sum[3] / count, sum[4] / count, sum[5] / count)
     }
 
     /** MOSS-Image's text encoder: token ids -> the last hidden state [T x 4096]; [layers] gets the layers done (0..32) while it runs */
@@ -498,15 +579,28 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
     }
 
     /** One pass through the blocks: seq (direct, [tokens x 6144]) in and out; keys [ka, kb) and [ka2, kb2) masked */
-    class K2 internal constructor(private var h: Long) : AutoCloseable {
+    class K2 internal constructor(private var h: Long, internal val core: MossCore.Session? = null,
+                                  internal val memoryFallback: Boolean = false) : AutoCloseable {
         /** [M x N] from x [M x K] on the HMX; W [N x K] at [woff] of [aux] */
         fun linear(aux: MossAux, woff: Long, n: Int, k: Int, x: FloatArray, m: Int): FloatArray {
-            val out = FloatArray(m * n); val r = nK2Linear(h, aux.handle, woff, n, k, x, m, out)
-            if (r != 0) error("engine linear failed: "+r); return out
+            return FloatArray(m * n).also { linearInto(aux, woff, n, k, x, m, it) }
+        }
+        internal fun linearInto(aux: MossAux, woff: Long, n: Int, k: Int, x: FloatArray, m: Int, out: FloatArray) {
+            require(x !== out && x.size.toLong() >= m.toLong() * k && out.size.toLong() == m.toLong() * n)
+            val r = core?.linear(woff, n, k, x, m, out) ?: nK2Linear(h, aux.handle, woff, n, k, x, m, out)
+            if (r != 0) error("engine linear failed: "+r)
         }
         fun step(seq: java.nio.FloatBuffer, tvec: java.nio.FloatBuffer, cos: java.nio.FloatBuffer, sin: java.nio.FloatBuffer, ka: Int, kb: Int, ka2: Int, kb2: Int) {
-            val e = nK2Step(h, seq, tvec, cos, sin, ka, kb, ka2, kb2)
+            val e = if (core != null) {
+                check(MossCore.supportedRows(kb) && ka2 == 0 && kb2 == 0)
+                core.run(seq, tvec, cos, sin, ka, kb)
+            } else nK2Step(h, seq, tvec, cos, sin, ka, kb, ka2, kb2)
             if (e == -99) throw InterruptedException("stopped after a block")
+            if (e != 0 && core != null) {
+                MossPerf.record(MossPerf.Event.ERROR, e.toLong())
+                Logs.add("moss core: step error $e, retry stock")
+                throw Resident.Stale(IllegalStateException("MOSS core $e"))
+            }
             if (e != 0) Resident.failure("engine step failed: ${Engine.why(e)}")
         }
         fun stepRange(seq: java.nio.FloatBuffer, tvec: java.nio.FloatBuffer?, cos: java.nio.FloatBuffer, sin: java.nio.FloatBuffer,
@@ -522,7 +616,7 @@ class Engine private constructor(private var h: Long) : AutoCloseable {
             if (e == -99) throw InterruptedException("stopped after a block")
             if (e != 0) Resident.failure("engine edit step failed: ${Engine.why(e)}")
         }
-        override fun close() { if (h != 0L) { nK2Close(h); h = 0L } }
-        fun progress() = if (h != 0L) nK2Progress(h) else 0
+        override fun close() { core?.close(); if (h != 0L) { nK2Close(h); h = 0L } }
+        fun progress() = core?.progress() ?: if (h != 0L) nK2Progress(h) else 0
     }
 }

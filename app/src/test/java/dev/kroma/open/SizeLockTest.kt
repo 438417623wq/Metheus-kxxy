@@ -33,6 +33,25 @@ class SizeLockTest {
         }
     }
 
+    @Test fun allResolutionTiersAreLegalSliderStopsForEveryRatio() {
+        for ((ratioIndex, preset) in presets.withIndex()) {
+            val ratio = preset.first.toDouble() / preset.second
+            for (cap in caps) {
+                val list = SizeLock.sizes(ratio, cap, preset, if (cap == 1024.0 * 1536) ::sdxlFits else { _ -> true },
+                    ResolutionTiers.all.map { it.sizes[ratioIndex] })
+                for (tier in ResolutionTiers.all) {
+                    val (w, h) = tier.sizes[ratioIndex]
+                    assertEquals("${tier.key} $preset width", 0, w % 64)
+                    assertEquals("${tier.key} $preset height", 0, h % 64)
+                    assertTrue("$tier $preset exceeds $cap", w.toDouble() * h <= cap)
+                    assertTrue("$tier $preset missing from slider: $list", (w to h) in list)
+                }
+                for (i in 1 until list.size) assertTrue("tier stop order ${list[i - 1]} -> ${list[i]}",
+                    list[i].first >= list[i - 1].first && list[i].second >= list[i - 1].second)
+            }
+        }
+    }
+
     @Test fun sdxlSizesAllPassItsOwnRule() {
         for (p in presets) {
             val list = SizeLock.sizes(p.first.toDouble() / p.second, 1024.0 * 1536, sdxlFit(p), ::sdxlFits)

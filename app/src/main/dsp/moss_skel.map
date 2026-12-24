@@ -1,0 +1,4 @@
+{
+  global: moss_skel_handle_invoke; moss_skel_handle_invoke_qaic_version; moss_skel_handle_invoke_uri;
+  local: *;
+};

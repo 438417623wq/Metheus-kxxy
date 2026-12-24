@@ -220,6 +220,11 @@ class MainActivity : Activity() {
     internal lateinit var goBtn: Button
     internal var extraBtns = listOf<Button>()
     internal var refreshKxxy: (() -> Unit)? = null
+    internal var refreshChatEntry: (() -> Unit)? = null
+    internal var chatPickImage: ((() -> Unit) -> Unit)? = null
+    internal var chatImageName: (() -> String)? = null
+    internal var chatWindow: ChatScreen? = null
+    internal fun chatEnabled() = prefs.getBoolean(Kxxy.ENABLED, false) && prefs.getBoolean(Kxxy.CHAT, false)
     internal var upscaleNote = ""
     internal var trashBtn: View? = null                 // the foot bar's delete: the picture on screen
     /** What the system back gesture does on the current screen (null = leave the app). */
@@ -246,6 +251,9 @@ class MainActivity : Activity() {
         val lightBars = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
         window.decorView.windowInsetsController?.setSystemBarsAppearance(if (Look.light) lightBars else 0, lightBars)   // minSdk 31
         Logs.init(this); Lang.load(this); models = Models(this)
+        MossPerf.init(this)
+        MossCore.init(this)
+        Resident.submit { runCatching { ChatFiles.cleanInterrupted(applicationContext) } }
         LoraBrowse.apiKey = prefs.getString("civitai_key", null)
         // debug builds only: a files/no_filter marker turns the prompt and picture checks off
         Safety.off = BuildConfig.DEBUG && File(filesDir, "no_filter").exists()
@@ -476,6 +484,7 @@ class MainActivity : Activity() {
         fun count() {
             if (tokenCounter.isShutdown) return
             val text = sent(); val revision = countRevision.incrementAndGet()
+            MossPrewarm.schedule(this, text)
             tokenCounter.execute {
                 if (revision != countRevision.get()) return@execute
                 val t = runCatching { countTokenizer ?: QwenTok(File(models.root, "tok")).also { countTokenizer = it } }.getOrNull() ?: return@execute
@@ -558,6 +567,9 @@ class MainActivity : Activity() {
             progressTintList = android.content.res.ColorStateList.valueOf(ACCENT); thumbTintList = android.content.res.ColorStateList.valueOf(ACCENT) }
         val sizeSb = sizeBar(); val sizeSbH = sizeBar()
         var sizeMoved: (() -> Unit)? = null
+        var sizeTier = prefs.getString("size_tier", "").orEmpty()
+        var refreshTierRow: (() -> Unit)? = null
+        var refreshMossTurnBadge: ((Int, Int) -> Unit)? = null
         var sizeModel = "krea"      // the model whose cap the sliders keep to (set by refresh)
         // the ratio kept (the default): one slider over the sizes of that ratio (SizeLock); off: the width and the height apart. The
         // kept ratio is the one of the preset tapped last, or of the size on screen when the switch was turned on
@@ -572,7 +584,8 @@ class MainActivity : Activity() {
                 if (lockR <= 0) keepRatio(w, h)
                 val preset = sizeOf(sizeModel, ratioNow())
                 steps64 = SizeLock.sizes(lockR, sizeCap(sizeModel), preset.takeIf { Math.abs(it.first.toDouble() / it.second / lockR - 1) < 0.001 },
-                    if (sizeModel == "sdxl") { s -> sdxlFit(s) == s } else { _ -> true })
+                    if (sizeModel == "sdxl") { s -> sdxlFit(s) == s } else { _ -> true },
+                    ResolutionTiers.all.map { it.sizes[ratioNow()] })
                 sizeSb.max = maxOf(0, steps64.size - 1); sizeSb.progress = SizeLock.nearest(steps64, w to h)
             } else { sizeSb.max = (4096 - 256) / 64; sizeSb.progress = (w - 256) / 64; sizeSbH.progress = (h - 256) / 64 }
         }
@@ -628,8 +641,17 @@ class MainActivity : Activity() {
             sizeModel = modelId
             if (sizeScalable(modelId) && (sizeW <= 0 || sizeH <= 0)) { val p = sizeOf(modelId, ratioIdx); sizeW = p.first; sizeH = p.second }
             val (w, h) = curSize(modelId, ratioIdx)
+            if (sizeScalable(modelId)) {
+                val nextTier = ResolutionTiers.matchingKey(ratioIdx, w, h).orEmpty()
+                if (sizeTier != nextTier) {
+                    sizeTier = nextTier
+                    prefs.edit().putString("size_tier", sizeTier).apply()
+                }
+            }
             sizeSb.visibility = if (sizeScalable(modelId)) View.VISIBLE else View.GONE; sizeSbH.visibility = if (locked) View.GONE else sizeSb.visibility
             if (sizeScalable(modelId)) syncSizeBars()
+            refreshTierRow?.invoke()
+            refreshMossTurnBadge?.invoke(w, h)
             sizeTv.text = if (modelId == "yue") tr(R.string.a_song_style_above_lyrics_below)
                 else "$w×$h"
             limit = when (modelId) {   // the prompt's length limit, in characters
@@ -666,10 +688,67 @@ class MainActivity : Activity() {
             if (changed) warmHook?.invoke()
         }
         val (ratioRow, ratioAt) = chips(RATIOS.map { it.first }, ratioIdx) { ratioIdx = it
-            if (sizeScalable(modelId)) { val p = sizeOf(modelId, it); sizeW = p.first; sizeH = p.second; prefs.edit().putInt("size_w", sizeW).putInt("size_h", sizeH).apply(); keepRatio(p.first, p.second) }
+            if (sizeScalable(modelId)) {
+                val carriedTier = sizeTier.takeIf { ResolutionTiers.size(it, ratioIdx) != null }.orEmpty()
+                val base = sizeOf(modelId, ratioIdx)
+                val p = ResolutionTiers.size(carriedTier, ratioIdx) ?: base
+                sizeW = p.first; sizeH = p.second; sizeTier = carriedTier
+                prefs.edit().putString("ratio_name", RATIOS[ratioIdx].first).putInt("size_w", sizeW).putInt("size_h", sizeH)
+                    .putString("size_tier", sizeTier).apply()
+                keepRatio(base.first, base.second)
+            }
             refresh() }
         ratioNow = { ratioIdx }
         sizeMoved = { refresh() }
+        val tierButtons = ArrayList<Button>()
+        val tierRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            ResolutionTiers.all.forEachIndexed { index, tier ->
+                val label = when (tier.key) {
+                    "512" -> tr(R.string.res_tier_fast_512)
+                    "704" -> tr(R.string.res_tier_golden_a)
+                    else -> tr(R.string.res_tier_golden_b)
+                }
+                val b = styled(Button(this@MainActivity), FIELD, INK).apply {
+                    gravity = Gravity.CENTER
+                    textSize = 12f
+                    minHeight = px(54); minimumHeight = px(54)
+                    setPadding(px(2), px(6), px(2), px(6))
+                    maxLines = 2
+                    setOnClickListener {
+                        val p = tier.sizes[ratioIdx]
+                        sizeW = p.first; sizeH = p.second; sizeTier = tier.key
+                        prefs.edit().putInt("size_w", sizeW).putInt("size_h", sizeH).putString("size_tier", sizeTier).apply()
+                        syncSizeBars()
+                        sizeMoved?.invoke()
+                    }
+                }
+                tierButtons.add(b)
+                addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (index > 0) marginStart = px(6)
+                })
+            }
+        }
+        refreshTierRow = {
+            tierButtons.forEachIndexed { index, b ->
+                val tier = ResolutionTiers.all[index]
+                val label = when (tier.key) {
+                    "512" -> tr(R.string.res_tier_fast_512)
+                    "704" -> tr(R.string.res_tier_golden_a)
+                    else -> tr(R.string.res_tier_golden_b)
+                }
+                val (w, h) = tier.sizes[ratioIdx]
+                val selected = sizeTier == tier.key && sizeW == w && sizeH == h
+                val fill = if (selected) ACCENT else FIELD
+                b.text = "$label\n${w}×$h"
+                b.background = ripple(round(fill, 12))
+                b.setTextColor(enabledInk(if (selected) Look.onAccent else INK))
+                b.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                b.contentDescription = "$label, ${w}×$h"
+            }
+            tierRow.visibility = if (sizeScalable(modelId)) View.VISIBLE else View.GONE
+        }
+        refreshTierRow?.invoke()
         val lockSw = toggle(tr(R.string.opt_lock_ratio), locked) { want ->
             locked = want; prefs.edit().putBoolean("lock_ratio", want).apply()
             if (want) { val (w, h) = curSize(sizeModel, ratioIdx); keepRatio(w, h) }
@@ -715,6 +794,18 @@ class MainActivity : Activity() {
         val modelRow = if (!Advanced.on) modelBtn else line(modelBtn, styled(Button(this), FIELD, INK).apply {
             text = "+"; textSize = 24f; contentDescription = tr(R.string.bring_in_a_model); minWidth = px(50); minimumWidth = px(50); setPadding(0, 0, 0, 0)
             setOnClickListener { if (!running) modelSettings() } })
+        chatImageName = { if (noModels || uiPreview || modelId == "yue") "" else modelBtn.text.toString() }
+        chatPickImage = { changed ->
+            val choices = installed.filter { it.id != "yue" && usable(it) }
+            if (choices.isEmpty() || noModels || uiPreview) android.widget.Toast.makeText(this,"请先在首页安装生图模型",android.widget.Toast.LENGTH_LONG).show()
+            else modelPicker(choices) { idx, custom ->
+                if (!running && chatWindow?.busy == false) {
+                    val target = installed.indexOf(choices[idx])
+                    if (target != modelIdx || custom != Advanced.custom(modelId)) pickModel(target,custom)
+                    changed()
+                }
+            }
+        }
         val modelAt = { modelIdx }
         refresh()
         // how many pictures one press makes: a stepper with the number in words, not a bare box
@@ -808,11 +899,11 @@ class MainActivity : Activity() {
             val loras = r.loras?.also { l -> l.firstOrNull { !File(loraRoot(model.id), it.first).isDirectory }?.let { return@go "LoRA not found for ${model.id}: ${it.first}" } }
                 ?: loraList(model.id)
             val task = apiTask ?: return@go "task expired"
-            val seed = if (task.ticket != null) seedEt.text.toString().toLongOrNull() else r.seed
+            val seed = r.seed ?: if (task.ticket != null && !task.chat) seedEt.text.toString().toLongOrNull() else null
             if (task.ticket != null) {
-                task.options = kxxy(); task.tuning = Advanced.tuning(model.id); task.advanced = Advanced.on
+                task.options = kxxy(); task.tuning = task.tuning ?: Advanced.tuning(model.id); task.advanced = Advanced.on   // kxxy: keep a preset tuning (role negative prompt)
                 task.translate = prefs.getBoolean("auto_translate", true); task.fixed = fixedPrompt(model.id)
-                task.accelerated = prefs.getBoolean("tavern_acceleration", false)
+                task.accelerated = task.chat || prefs.getBoolean("tavern_acceleration", false)
             }
             generate(listOf(Job(apiPrompt, n, seed, w, h, model.id, loras.toList(), task.fixed ?: fixedPrompt(model.id))))
             if (!running) "could not start" else null
@@ -884,7 +975,25 @@ class MainActivity : Activity() {
         memTv = note("", 12f).apply { setOnClickListener { freeMemory() } }; showMemory()
         // YuE2 makes a song: the screen keeps the style, the lyrics, the length, the seed and how many; the steps, the ratio and
         // the picture's own buttons go (loraLabel hides LoRA and the start image for it)
-        val ratioLine = line(note(tr(R.string.aspect_ratio)), sizeTv)
+        val mossTurnBadge = TextView(this).apply {
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setPadding(px(8), px(3), px(8), px(3))
+            setTypeface(typeface, Typeface.BOLD)
+            visibility = View.GONE
+        }
+        val ratioLine = line(note(tr(R.string.aspect_ratio)), mossTurnBadge, sizeTv)
+        refreshMossTurnBadge = { w, h ->
+            if (modelId == "moss" && sizeScalable(modelId)) {
+                val rows = MossGen.rows((w / 16) * (h / 16) + 96)
+                val single = rows <= 2176
+                val color = if (single) Color.rgb(34, 139, 83) else Color.rgb(190, 125, 25)
+                mossTurnBadge.text = tr(if (single) R.string.moss_single_pass else R.string.moss_two_pass)
+                mossTurnBadge.setTextColor(color)
+                mossTurnBadge.background = round(Color.argb(42, Color.red(color), Color.green(color), Color.blue(color)), 10)
+                mossTurnBadge.visibility = View.VISIBLE
+            } else mossTurnBadge.visibility = View.GONE
+        }
         val share = button(tr(R.string.share)) { shareLast() }
         val up = button(tr(R.string.upscale_2)) { upscale() }
         val hasUpscaler = models.has("upscale", chip!!)
@@ -924,7 +1033,7 @@ class MainActivity : Activity() {
             contentDescription = tr(R.string.trash_desc); isEnabled = false; setOnClickListener { trashShown() } }
         audioMode = { on -> val v = if (on) View.GONE else View.VISIBLE
             trashBtn?.visibility = v
-            stepsTv.visibility = v; stepsSb.visibility = v; ratioLine.visibility = v; ratioRow.visibility = v; lockSw.visibility = v
+            stepsTv.visibility = v; stepsSb.visibility = v; ratioLine.visibility = v; ratioRow.visibility = v; tierRow.visibility = if (on) View.GONE else if (sizeScalable(modelId)) View.VISIBLE else View.GONE; lockSw.visibility = v
             sizeSb.visibility = if (on || !sizeScalable(modelId)) View.GONE else View.VISIBLE
             sizeSbH.visibility = if (locked) View.GONE else sizeSb.visibility
             // a song has no picture to save, share, enlarge or start from, nor settings to read from one
@@ -973,7 +1082,7 @@ class MainActivity : Activity() {
         nextKind = "main"; show(column(*listOfNotNull(
             line(LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                     addView(ImageView(this@MainActivity).apply { setImageDrawable(packageManager.getApplicationIcon(packageName)) }, LinearLayout.LayoutParams(px(34), px(34)).apply { marginEnd = px(10) })
-                    val title = text(tr(R.string.app_name), 21f, true); addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    val title = text(tr(R.string.app_name), 21f, true).apply { fitOneLine(21f) }; addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                     // the advanced mode's badge beside the name, as long as the mode is on: its plate stands on the name's baseline
                     // (the row centres its children, which left the badge floating above the letters)
                     if (Advanced.on) Advanced.Badge(this@MainActivity).let { b ->
@@ -986,6 +1095,15 @@ class MainActivity : Activity() {
                 LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL
                     // small, so the name and the EX badge keep their room on a narrow phone
                     fun small(b: Button) = b.apply { minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0; textSize = 14f; setPadding(px(14), px(9), px(14), px(9)) }
+                    val entry = small(button(tr(R.string.chat)) {
+                        if (chatEnabled() && chatWindow == null) ChatScreen(this@MainActivity).open()
+                    }).apply {
+                        setTextColor(ACCENT); setPadding(px(10), px(9), px(10), px(9))
+                        contentDescription = tr(R.string.chat)
+                    }
+                    addView(entry, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(6) })
+                    refreshChatEntry = { entry.visibility = if (chatEnabled()) View.VISIBLE else View.GONE }
+                    refreshChatEntry?.invoke()
                     addView(small(button(tr(R.string.album)) { if (!running) openAlbum() }))
                     // Settings as a gear: its word ran long in some languages (Einstellungen, Configurações, Настройки) and pressed the
                     // name and the badge out of their room. The text variation selector keeps it a plain glyph, not a coloured emoji
@@ -999,7 +1117,7 @@ class MainActivity : Activity() {
                 addView(lenTv, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.BOTTOM).apply { leftMargin = px(14); bottomMargin = px(10) })
                 addView(trBtn, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.BOTTOM).apply { rightMargin = px(10); bottomMargin = px(6) })
             }, lyricsBox, negBox).toTypedArray()),
-            card(stepsTv, stepsSb, tuneTv!!, line(field(seedEt), seedBtn), countRow, fromPicture, ratioLine, ratioRow, lockSw, sizeSb, sizeSbH, loraBtn!!, startModeRow!!, imgStartBtn!!, startThumbs!!, keepRow!!, denoiseBtn!!, maskBtn!!, fitBtn!!, yueLenBtn!!))),
+            card(stepsTv, stepsSb, tuneTv!!, line(field(seedEt), seedBtn), countRow, fromPicture, ratioLine, ratioRow, tierRow, lockSw, sizeSb, sizeSbH, loraBtn!!, startModeRow!!, imgStartBtn!!, startThumbs!!, keepRow!!, denoiseBtn!!, maskBtn!!, fitBtn!!, yueLenBtn!!))),
             *(if (nodeScreen) listOfNotNull(extendedDrawer()) else listOfNotNull(memTv, songBox, grid, albumRow, img, lockTv, askTv, reportTv!!, pager, saveRow, upRow, saveAllBtn, extendedDrawer().takeIf { Advanced.on })).toTypedArray()).toTypedArray()))
         if (!prefs.contains("auto_save")) askSaveMode()
     }
@@ -1044,14 +1162,14 @@ class MainActivity : Activity() {
     @Volatile private var onScreen = false
     private var idleAt = 0L
     override fun onResume() { super.onResume(); onScreen = true; ticker.removeCallbacks(tick); ticker.post(tick) }
-    override fun onPause() { super.onPause(); onScreen = false; ticker.removeCallbacks(tick) }
+    override fun onPause() { super.onPause(); onScreen = false; ticker.removeCallbacks(tick); MossPrewarm.cancel() }
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // UI_HIDDEN (20) is a normal switch to another app.
-        if (level in 10..19 || level >= 40) Resident.release()
+        if (level in 10..19 || level >= 40) { Resident.release(); ChatRuntime.release() }
     }
-    override fun onLowMemory() { super.onLowMemory(); Resident.release() }
-    override fun onDestroy() { if (isFinishing) Resident.release(); ticker.removeCallbacks(tick); tokenCounter.shutdownNow(); songs.onChange = null; songs.release(); if (LocalApi.act === this) LocalApi.act = null; super.onDestroy() }
+    override fun onLowMemory() { super.onLowMemory(); Resident.release(); ChatRuntime.release() }
+    override fun onDestroy() { MossPrewarm.cancel(); chatWindow?.close(); if (isFinishing) { Resident.release(); ChatRuntime.release() }; ticker.removeCallbacks(tick); tokenCounter.shutdownNow(); songs.onChange = null; songs.release(); if (LocalApi.act === this) LocalApi.act = null; super.onDestroy() }
     internal val tick = object : Runnable {
         override fun run() {
             if (!onScreen) return
@@ -1108,6 +1226,18 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
+        if (requestCode == ChatScreen.PICK) {
+            if (resultCode == RESULT_OK && uri != null && chatEnabled()) {
+                (chatWindow ?: ChatScreen(this).also { it.open() }).importModel(uri)
+            }
+            return
+        }
+        if (requestCode == ChatScreen.PICK_AVATAR) {   // kxxy: role avatar picker
+            val callback = chatWindow?.avatarCallback
+            chatWindow?.avatarCallback = null
+            if (resultCode == RESULT_OK && uri != null) callback?.invoke(uri)
+            return
+        }
         if (requestCode == REQ_ALBUM_MOVE_IN) { albumMoveInResult(resultCode == RESULT_OK); return }
         if (requestCode == REQ_ALBUM_TREE) { if (resultCode == RESULT_OK && uri != null) kromaFolderPicked(uri); return }
         if (requestCode == REQ_ALBUM_DELETE) { Logs.add("album delete: ${if (resultCode == RESULT_OK) "done" else "kept"}"); albumRefresh?.invoke(); return }

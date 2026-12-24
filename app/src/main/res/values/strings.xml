@@ -68,6 +68,11 @@
     <string name="upscale_2">"Upscale ×2"</string>
     <string name="settings">"Settings"</string>
     <string name="aspect_ratio">"Aspect ratio"</string>
+    <string name="res_tier_fast_512">Fast 512</string>
+    <string name="res_tier_golden_a">Golden A</string>
+    <string name="res_tier_golden_b">Golden B</string>
+    <string name="moss_single_pass">Single pass</string>
+    <string name="moss_two_pass">Two passes</string>
     <string name="m_s" translatable="false">"%1$sm %2$ss"</string>
     <string name="s" translatable="false">"%1$ss"</string>
     <string name="stop">"Stop"</string>
@@ -501,6 +506,60 @@
     <string name="fixed_prompt_hint">"Always put before the prompt, for this model only"</string>
     <string name="negative_prompt">"Negative prompt"</string>
     <string name="kxxy_title">"KXXY"</string>
+    <string name="kxxy_optimization_title">KXXY optimization</string>
+    <string name="kxxy_optimization_hint">MOSS generation: two operations prefer HMX/NPU, with CPU fallback if unavailable. Model files unchanged.</string>
+    <string name="kxxy_moss_fast">MOSS acceleration</string>
+    <string name="kxxy_moss_native">MOSS native acceleration</string>
+    <string name="kxxy_moss_core">MOSS backbone acceleration</string>
+    <string name="kxxy_moss_v81">v81 fused kernel</string>
+    <string name="kxxy_moss_v81_hint">Requires backbone acceleration. First image checks accuracy and speed. Falls back on errors or no speedup.</string>
+    <string name="kxxy_moss_v81_fast">v81 fast backbone (factorized LoRA-B)</string>
+    <string name="kxxy_moss_v81_fast_hint">Factorize 4x mlp.down LoRA-B into 1x with LoRA-free single-pass Q4 quarters; auto-demotes to bitwise mode on mismatch.</string>
+    <string name="kxxy_moss_v81_vae">v81 private VAE acceleration</string>
+    <string name="kxxy_moss_v81_vae_hint">Decode via v81 persistent 7+1 crew + HMX groups with reusable 512×512 scratch and 4-thread pixel unpack; falls back to stock.</string>
+    <string name="kxxy_moss_v81_cache">v81 calibration cache</string>
+    <string name="kxxy_moss_v81_cache_hint">Cache verified v81 mode by APK and model fingerprint to skip cold-start re-check; turn off to force re-verification.</string>
+    <string name="kxxy_moss_v81_auto_hint" translatable="false">v81 auto: fused FFN down projection and single-pass large attention when supported.</string>
+    <string name="kxxy_moss_eco_power" translatable="false">MOSS sustained power</string>
+    <string name="kxxy_moss_eco_power_hint" translatable="false">Lower peak power for long runs.</string>
+    <string name="kxxy_moss_auto_bake">MOSS LoRA auto-bake</string>
+    <string name="kxxy_moss_auto_bake_hint">Use the built-in engine baker to merge MOSS LoRAs into a cached engine_lora copy, removing runtime LoRA overhead and enabling 42/42 static map + single-pass 8 MiB VTCM.</string>
+    <string name="kxxy_moss_int8">MOSS INT8 (W8A8) acceleration</string>
+    <string name="kxxy_moss_int8_hint">Bake &amp; convert MOSS weights into native i8 (engine_i8) to run the 4×-throughput v81 INT8 HMX engine with 42-layer host RAM residency + sliding DSP map. Needs ~5 GB storage &amp; 6.8 GB free RAM.</string>
+    <string name="kxxy_moss_w4a8">MOSS W5A8 high-quality turbo engine (~2.91 GiB + 4× INT8)</string>
+    <string name="kxxy_moss_w4a8_hint">Bake Q4 weights into W5A8 with sub-block rescaling for clearer images, 42/42 static DSP mapping and 4× INT8 HMX (engine_w4a8). Requires the v81 fused kernel.</string>
+    <string name="kxxy_moss_full_res">MOSS full-resolution backbone</string>
+    <string name="kxxy_moss_full_res_hint">Unlock v81 fused kernel, W5A8 and INT8 acceleration for all supported resolutions.</string>
+    <string name="kxxy_moss_teacache">Multi-step TeaCache reuse</string>
+    <string name="kxxy_moss_teacache_hint">Skip low-delta interior DiT steps on 6+ step schedules (e.g. Turbo 8-step) by reusing previous velocity; inactive on 4-step runs.</string>
+    <string name="kxxy_moss_coarse_step">Coarse first step (768+)</string>
+    <string name="kxxy_moss_coarse_step_hint">For 4+ steps without CFG, predict the first denoised estimate at the matching 704-tier size, then resume at the requested size. Off by default.</string>
+    <string name="kxxy_moss_core_hint">Experimental: reuse all 42 blocks. Requires model retention, SM8850, Q4 and 512×512. Warm up after switching.</string>
+    <string name="kxxy_moss_preencode">Prompt pre-acceleration</string>
+    <string name="kxxy_moss_preencode_hint">Prepare the prompt after you pause typing. Requires model retention and prompt cache.</string>
+    <string name="kxxy_moss_turbo_ui">Turbo output</string>
+    <string name="kxxy_moss_turbo_ui_hint">Skip intermediate previews and save PNG in the background after showing the image.</string>
+    <string name="kxxy_moss_qte">Text encoder acceleration</string>
+    <string name="kxxy_moss_qte_hint">Reuse encoder session and optimize host compute with stock fallback.</string>
+    <string name="kxxy_moss_qte_q4">Q4 text encoder copy</string>
+    <string name="kxxy_moss_qte_q4_hint">Use standalone moss_bundle/qte_q4 when present, else stock.</string>
+    <string name="kxxy_moss_qte_w5a8">Text encoder W5A8 · 4× INT8 HMX</string>
+    <string name="kxxy_moss_qte_w5a8_hint">Optionally builds a W5A8 copy once when storage permits; otherwise it uses the selected Q4 or stock encoder.</string>
+    <string name="kxxy_moss_qte_prefix">Prefix state cache</string>
+    <string name="kxxy_moss_qte_prefix_hint">Reuse causal GDN and KV states for shared fixed or adjacent prompt prefixes.</string>
+    <string name="kxxy_moss_qte_batch">Queued batch encode</string>
+    <string name="kxxy_moss_qte_batch_hint">Batch-encode up to 4 queued prompts in one weight pass to amortize weight reads.</string>
+    <string name="kxxy_moss_qte_refine">Persistent session refiner</string>
+    <string name="kxxy_moss_qte_refine_hint">Run text refiner on the persistent QTE DSP session with automatic stock fallback.</string>
+    <string name="kxxy_moss_qte_refine_cache">Refiner weight cache</string>
+    <string name="kxxy_moss_qte_refine_cache_hint">Cache the 11 repacked FP16 refiner weights in host RAM when memory permits to skip per-prompt repacking.</string>
+    <string name="kxxy_moss_pipeline">Pipeline pre-warm</string>
+    <string name="kxxy_moss_pipeline_hint">Pre-translate upcoming queued prompts and advise QTE weight pages during DiT.</string>
+    <string name="kxxy_moss_partial_unmap">Partial DSP unmap</string>
+    <string name="kxxy_moss_partial_unmap_hint">Keep 28 static layer mappings across VAE to speed up the next picture; auto full-unmap if needed.</string>
+    <string name="kxxy_moss_builtin_note">Always-on lossless engine optimizations:\n• 3-buffer single-pass 8 MiB VTCM ring (Stage 1/5) + fused Stage 6 VTCM reduction (eliminates ~1.76 GB/step yb DDR round-trips on INT8/W5A8)\n• Q4/Q8 dequant without redundant clamp_hf (32 fewer HVX ops/block) + Stage 4/6 hardware User DMA activation copy\n• Fused Stage 1 K^T transpose + 3-way Attention DMA double-buffering + Query &amp; Key active-block trimming\n• INT8/W5A8 persistent 7+1 crew + 8-way quantization + full-res up to 1024×1024\n• VAE 4-thread ARM64 NEON pixel unpack + 16-tile batched HVX GroupNorm &amp; 2-wide SiLU\n• QTE 2-row unrolled GDN recurrence, 4-layer readahead, aggressive RAM caching &amp; v81 Q4/INT8 DSP path</string>
+    <string name="kxxy_moss_native_hint">Experimental: fuse input and output operations and reduce progress redraws. Applies to the next picture.</string>
+    <string name="kxxy_moss_fast_hint">Read weights ahead when needed, fuse output operations and reuse buffers. Applies to the next picture.</string>
     <string name="kxxy_fixed">"Auto ×2"</string>
     <string name="kxxy_keep">"Keep original too"</string>
     <string name="kxxy_hint">"Enlarge each new picture once. Save and Share use the enlarged picture."</string>

@@ -41,6 +41,16 @@ internal class EngineSlot {
     var reused = false
         private set
     val ready get() = parked != null
+    fun dropRecoveredFallback(next: DrawingKey, available: () -> Long): Boolean {
+        if (next != key || (next.kind != "moss-core" && next.kind != "moss-v81") ||
+            (parked as? Engine.K2)?.memoryFallback != true) return false
+        return available() >= MossCore.MIN_AVAILABLE_MB && drop()
+    }
+    fun unmapParked(): Boolean {
+        val core = (parked as? Engine.K2)?.core ?: return false
+        core.unmapBeforeVae(partial = false)
+        return true
+    }
     fun drop(): Boolean {
         val old = parked ?: return false
         parked = null
@@ -118,6 +128,13 @@ internal object Resident {
         return tokenizer?.takeIf { it.first == files }?.second ?: QwenTok(dir).also { tokenizer = files to it }
     }
     private val cache = PromptCache(minOf(64L shl 20, Runtime.getRuntime().maxMemory() / 8))
+    private val mossModCache = LinkedHashMap<String, Pair<FloatArray, FloatArray>>(32, 0.75f, true)
+    private val mossTextCache = LinkedHashMap<String, Features>(16, 0.75f, true)
+    private val mossTransCache = LinkedHashMap<String, Pair<String, String>>(16, 0.75f, true)
+    private var mossEngineRev = ""
+    private var mossTransRev = ""
+    private var mossAuxSlot: Pair<String, Engine.MossAux>? = null
+    private var allowEvict = true
     private var group: PromptGroup? = null
     private var options = ResidentOptions(false, false, 10)
     private var app: Context? = null
@@ -130,6 +147,9 @@ internal object Resident {
     fun drawingBudgetMb() = if (enabled) 3300 - reserveMb else 3300
     val enabled get() = options.enabled && !fallback && generation == epoch.get()
     val managesText get() = options.enabled
+    // Only the owner checks this, before starting any background file reads.
+    fun canPrefetch() = Thread.currentThread() === owner && !slot.ready && !fallback &&
+        generation == epoch.get() && !memoryLow()
     fun submit(task: () -> Unit) { worker.execute(task) }
     private fun memoryLow(): Boolean {
         val ctx = app ?: return false
@@ -141,42 +161,84 @@ internal object Resident {
             info.lowMemory || info.availMem < maxOf(info.threshold * 2, 1024L shl 20) || freeHeap < (48L shl 20)
         } catch (_: RuntimeException) { true }
     }
+    private fun dropMossAux() {
+        mossAuxSlot?.second?.close()
+        mossAuxSlot = null
+    }
+    private fun clearSubCaches() {
+        mossModCache.clear()
+        mossTextCache.clear()
+        synchronized(mossTransCache) { mossTransCache.clear() }
+    }
+    private fun trimMossTextCache() {
+        val limit = minOf(32L shl 20, Runtime.getRuntime().maxMemory() / 12)
+        while (mossTextCache.size > 12 || mossTextCache.values.sumOf { it.bytes } > limit) {
+            mossTextCache.remove(mossTextCache.keys.first())
+        }
+    }
+    private val hasAnyTextCache get() = cache.hasResults || mossTextCache.isNotEmpty() || synchronized(mossTransCache) { mossTransCache.isNotEmpty() } || mossModCache.isNotEmpty()
     private fun clear() {
         timer?.cancel(false); timer = null
-        slot.clear(); cache.clear(); group = null; tokenizer = null
+        slot.clear(); cache.clear(); clearSubCaches(); dropMossAux(); MossQte.closeSession(); Engine.vdecDrop()
+        group = null; tokenizer = null; mossEngineRev = ""; mossTransRev = ""
         if (model == "moss") MossText.clear()
         model = ""; state = State.EMPTY
     }
     fun release() {
         epoch.incrementAndGet()
+        MossPrewarm.cancel()
         if (state != State.EMPTY) state = State.RELEASING
         submit { clear() }
     }
+    fun releaseQte() = submit { MossQte.closeSession() }
     fun clearText() = submit {
-        cache.clear(); group = null; tokenizer = null; MossText.clear()
+        cache.clear(); clearSubCaches(); group = null; tokenizer = null; MossText.clear()
         if (state == State.TEXT) clear()
+    }
+    // Let the driver reclaim the previous MOSS buffers while the user is still
+    // in settings. Never interrupt drawing, discard prompt features or touch other models.
+    fun mossModeChanged() = submit {
+        if (model == "moss" && state == State.READY && slot.drop()) {
+            state = if (hasAnyTextCache) State.TEXT else State.EMPTY
+            if (state == State.EMPTY) clear()
+            Logs.add("moss core: released parked engine after switch")
+        }
     }
     fun reschedule(minutes: Int) = submit {
         options = options.copy(minutes = minutes)
         if (state == State.READY || state == State.TEXT) checkIdle()
     }
+    private var dspIdled = false
     private fun checkIdle() {
         timer?.cancel(false)
         val elapsed = SystemClock.elapsedRealtime() - idleSince
         if (options.expired(elapsed) || memoryLow() || generation != epoch.get()) { clear(); return }
+        if (elapsed >= 15000L && !dspIdled) {
+            MossCore.idleDsp()
+            MossQte.powerIdle()
+            dspIdled = true
+        }
         val delay = if (options.minutes == 0) 15000L else minOf(15000L, options.minutes * 60000L - elapsed)
         timer = worker.schedule({ checkIdle() }, delay, TimeUnit.MILLISECONDS)
     }
-    fun begin(host: MainActivity) {
+    private var oneShot = false
+    private var warming = false
+    fun begin(host: MainActivity, preheat: Boolean = false) {
+        ChatRuntime.beforeDrawing(host)
+        warming = preheat
+        dspIdled = false
         timer?.cancel(false); timer = null
         generation = epoch.get(); fallback = false
         app = host.applicationContext
         options = ResidentOptions.read(host.prefs)
+        // Preheating with retention off keeps the handle only for the next job.
+        oneShot = !options.enabled && (preheat || oneShot && slot.ready)
+        if (oneShot) options = options.copy(enabled = true, cache = false, minutes = 10)
         val pressure = options.enabled && memoryLow()
         if (pressure || !options.enabled || options.expired(SystemClock.elapsedRealtime() - idleSince)) clear()
         if (options.enabled) MossText.clear()
         if (pressure) fallback = true
-        if (!options.cache) { tokenizer = null; cache.clear() }
+        if (!options.cache) { tokenizer = null; cache.clear(); clearSubCaches() }
         status = { if (!host.stopRequested) host.status(tr(it)) }
         stopped = { host.stopRequested }
     }
@@ -194,6 +256,10 @@ internal object Resident {
         if (!options.cache) return
         val b = File(root, model + "_bundle")
         val dir = Custom.engineDir(root, model) ?: File(b, "engine")
+        if (model == "moss") {
+            mossEngineRev = revision(dir)
+            mossTransRev = if (translate) revision(File(root, "plamo")) else ""
+        }
         val files = buildList {
             add(revision(dir)); add(revision(File(b, "tok"))); add(revision(File(root, "tok")))
             add(Advanced.loraMode)
@@ -218,12 +284,43 @@ internal object Resident {
     }
     fun finish(success: Boolean) {
         status = null; stopped = null; group = null
-        if (!success || !enabled || memoryLow() || (!slot.ready && !cache.hasResults)) clear()
-        else {
+        if (!success || (oneShot && !warming) || !enabled || memoryLow() || (!slot.ready && !hasAnyTextCache)) {
+            MossCore.idleDsp()
+            MossQte.powerIdle()
+            clear()
+        } else {
             state = if (slot.ready) State.READY else State.TEXT
+            dspIdled = false
             idleSince = SystemClock.elapsedRealtime(); checkIdle()
         }
     }
+    fun mossTranslation(source: String, compute: () -> Pair<String, String?>): Pair<String, String?> {
+        if (enabled && options.cache && mossTransRev.isNotEmpty()) {
+            val key = "$mossTransRev|$source"
+            synchronized(mossTransCache) { mossTransCache[key] }?.let { status?.invoke(R.string.resident_text_hit); return it }
+            val result = compute()
+            result.second?.let {
+                synchronized(mossTransCache) {
+                    mossTransCache[key] = result.first to it
+                    while (mossTransCache.size > 16) mossTransCache.remove(mossTransCache.keys.first())
+                }
+            }
+            return result
+        }
+        return translation(compute)
+    }
+    fun putMossTranslation(plamoRev: String, source: String, english: String) {
+        if (plamoRev.isEmpty() || english.isEmpty()) return
+        val key = "$plamoRev|$source"
+        synchronized(mossTransCache) {
+            mossTransCache[key] = english to english
+            while (mossTransCache.size > 16) mossTransCache.remove(mossTransCache.keys.first())
+        }
+    }
+    fun hasMossTranslation(plamoRev: String, source: String): Boolean =
+        plamoRev.isNotEmpty() && synchronized(mossTransCache) { mossTransCache.containsKey("$plamoRev|$source") }
+    fun getMossTranslation(plamoRev: String, source: String): String? =
+        if (plamoRev.isEmpty()) null else synchronized(mossTransCache) { mossTransCache["$plamoRev|$source"]?.first }
     fun translation(compute: () -> Pair<String, String?>): Pair<String, String?> {
         val g = group.takeIf { enabled } ?: return compute()
         g.translation?.let { status?.invoke(R.string.resident_text_hit); return it }
@@ -231,10 +328,87 @@ internal object Resident {
         result.second?.let { g.translation = result.first to it }
         return result
     }
-    fun features(field: String, compute: () -> Features): Features {
+    fun mossTextFeature(cacheKey: String, field: String, reportText: Boolean = true, compute: () -> Features): Features {
+        if (!enabled || !options.cache || Thread.currentThread() !== owner) return features(field, reportText, compute)
+        mossTextCache[cacheKey]?.let {
+            if (reportText) { status?.invoke(R.string.resident_text_hit); Logs.add("  reused $field (decoupled)") }
+            return it
+        }
+        if (reportText) status?.invoke(R.string.resident_encoding)
+        val value = compute()
+        if (enabled && options.cache && stopped?.invoke() != true) {
+            mossTextCache[cacheKey] = value
+            trimMossTextCache()
+        }
+        return value
+    }
+    fun hasMossTextFeature(cacheKey: String): Boolean =
+        Thread.currentThread() === owner && mossTextCache.containsKey(cacheKey)
+    fun putMossTextFeature(cacheKey: String, value: Features) {
+        if (Thread.currentThread() !== owner || !enabled || !options.cache || stopped?.invoke() == true) return
+        mossTextCache[cacheKey] = value
+        trimMossTextCache()
+    }
+    fun <T> withoutEvict(block: () -> T): T {
+        val prev = allowEvict
+        allowEvict = false
+        return try { block() } finally { allowEvict = prev }
+    }
+    fun putMossPrewarm(
+        hostApp: Context,
+        opts: ResidentOptions,
+        qteKey: String,
+        hidden: Features,
+        refineKey: String? = null,
+        refined: Features? = null,
+        transKey: String? = null,
+        trans: Pair<String, String>? = null
+    ) {
+        if (Thread.currentThread() !== owner || !opts.enabled || !opts.cache) return
+        app = hostApp.applicationContext
+        if (memoryLow()) return
+        if (model.isNotEmpty() && model != "moss") return
+        if (model.isEmpty()) {
+            options = opts
+            generation = epoch.get()
+            fallback = false
+            model = "moss"
+        }
+        mossTextCache[qteKey] = hidden
+        if (refineKey != null && refined != null) mossTextCache[refineKey] = refined
+        if (transKey != null && trans != null) {
+            synchronized(mossTransCache) {
+                mossTransCache[transKey] = trans
+                while (mossTransCache.size > 16) mossTransCache.remove(mossTransCache.keys.first())
+            }
+        }
+        trimMossTextCache()
+        if (state == State.EMPTY && hasAnyTextCache) {
+            state = State.TEXT
+            idleSince = SystemClock.elapsedRealtime()
+            checkIdle()
+        }
+    }
+    fun borrowMossAux(dir: File): Pair<Engine.MossAux, Boolean>? {
+        val file = File(dir, "moss_aux.f16")
+        if (!file.isFile) return null
+        if (enabled && Thread.currentThread() === owner) {
+            val rev = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
+            mossAuxSlot?.takeIf { it.first == rev }?.let { return it.second to true }
+            dropMossAux()
+            val aux = Engine.mossAux(file) ?: return null
+            mossAuxSlot = rev to aux
+            return aux to true
+        }
+        return (Engine.mossAux(file) ?: return null) to false
+    }
+    fun features(field: String, reportText: Boolean = true, compute: () -> Features): Features {
         val g = group.takeIf { enabled }
-        g?.fields?.get(field)?.let { status?.invoke(R.string.resident_text_hit); Logs.add("  reused $field"); return it }
-        if (enabled) status?.invoke(R.string.resident_encoding)
+        g?.fields?.get(field)?.let {
+            if (reportText) { status?.invoke(R.string.resident_text_hit); Logs.add("  reused $field") }
+            return it
+        }
+        if (enabled && reportText) status?.invoke(R.string.resident_encoding)
         val value = compute()
         if (g != null && enabled && stopped?.invoke() != true) {
             g.fields[field] = value; cache.trim()
@@ -243,6 +417,17 @@ internal object Resident {
         return value
     }
     fun vector(field: String, compute: () -> FloatArray) = features(field) { Features(compute(), 0) }.data
+    fun mossModulations(time: Float, compute: (Float) -> Pair<FloatArray, FloatArray>): Pair<FloatArray, FloatArray> {
+        if (!enabled || !options.cache || mossEngineRev.isEmpty() || Thread.currentThread() !== owner) return compute(time)
+        val key = "$mossEngineRev:${time.toRawBits()}"
+        mossModCache[key]?.let { return it }
+        val value = compute(time)
+        if (enabled && options.cache && stopped?.invoke() != true) {
+            mossModCache[key] = value
+            while (mossModCache.size > 64) mossModCache.remove(mossModCache.keys.first())
+        }
+        return value
+    }
     fun open(kind: String, dir: File, rows: Int, blocks: Int, context: Int, set: File?, create: () -> AutoCloseable?): AutoCloseable? {
         if (Thread.currentThread() !== owner) return create()
         if (!enabled) { slot.drop(); return create() }
@@ -251,6 +436,8 @@ internal object Resident {
         if (set != null && mode != "run" && (model == "krea" || model == "anima")) { slot.drop(); return create() }
         val adapters = set?.let { LoraSet.tag(it) + LoraSet.dirs(it).map(::revision) }
         val key = DrawingKey(kind, revision(dir), rows, blocks, context, adapters, mode, Advanced.diagLog)
+        if (slot.dropRecoveredFallback(key, MossCore::availableMb))
+            Logs.add("moss core: memory recovered, retrying")
         val handle = slot.take(key) { status?.invoke(R.string.resident_loading); create() }
         if (slot.reused) { status?.invoke(R.string.resident_hit); Logs.add("  reused $model engine ($rows rows)") }
         return handle
@@ -262,12 +449,17 @@ internal object Resident {
     }
     /** Release a parked drawing engine only. Decoding and upscaling never re-run delivery or saving. */
     fun beforeUpscale() {
+        if (state == State.READY) {
+            MossCore.idleDsp()
+            MossQte.powerIdle()
+        }
         if (state == State.READY && (memoryLow() || options.expired(SystemClock.elapsedRealtime() - idleSince))) clear()
     }
     fun makeRoom(): Boolean {
-        if (Thread.currentThread() !== owner || !slot.drop()) return false
+        if (!allowEvict || Thread.currentThread() !== owner || !slot.drop()) return false
+        Engine.vdecDrop()
         if (state == State.READY) {
-            if (cache.hasResults) state = State.TEXT else clear()
+            if (hasAnyTextCache) state = State.TEXT else clear()
         }
         Logs.add("  released drawing engine for DSP space")
         return true
@@ -277,7 +469,14 @@ internal object Resident {
         if (Thread.currentThread() !== owner) return call()
         if (slot.ready && (!enabled || memoryLow())) makeRoom()
         val err = call()
-        if (err == 0 || err == -99 || stopped?.invoke() == true || !makeRoom()) return err
+        if (err == 0 || err == -99 || stopped?.invoke() == true) return err
+        // First release any remaining static DSP weight mappings without evicting host RAM weights.
+        if (slot.unmapParked()) {
+            reset()
+            val err2 = call()
+            if (err2 == 0 || err2 == -99 || stopped?.invoke() == true) return err2
+        }
+        if (!makeRoom()) return err
         reset()
         return call()
     }
