@@ -200,10 +200,10 @@ static void qte_deq_quant_mat(const uint8_t *src, size_t n, int fmt, __fp16 *dst
     }
 }
 
-typedef struct { const __fp16 *src; uint8_t *dst; size_t n; int K; size_t g0, g1; } qte_w5_job_t;
+typedef struct { const __fp16 *src; uint8_t *dst; size_t n; int K; size_t g0, g1; int err; } qte_w5_job_t;
 static void *qte_w5_job(void *arg) {
     qte_w5_job_t *j = (qte_w5_job_t *)arg;
-    moss_w5_quant_range(j->src, j->dst, j->n, j->K, j->g0, j->g1, NULL);
+    j->err = moss_w5_quant_range(j->src, j->dst, j->n, j->K, j->g0, j->g1, NULL);
     return NULL;
 }
 
@@ -216,7 +216,7 @@ static int qte_quant_w5_mat(const uint8_t *src, size_t n, int fmt, int K, int N,
     qte_w5_job_t jobs[NT]; pthread_t threads[NT]; int started[NT] = {0};
     const size_t groups = (size_t)N / 64;
     for (int i = 0; i < NT; i++) {
-        jobs[i] = (qte_w5_job_t){ f16, dst, n, K, groups * (size_t)i / NT, groups * (size_t)(i + 1) / NT };
+        jobs[i] = (qte_w5_job_t){ f16, dst, n, K, groups * (size_t)i / NT, groups * (size_t)(i + 1) / NT, 0 };
         if (i && jobs[i].g1 > jobs[i].g0) started[i] = pthread_create(&threads[i], NULL, qte_w5_job, &jobs[i]) == 0;
     }
     qte_w5_job(&jobs[0]);
@@ -225,6 +225,7 @@ static int qte_quant_w5_mat(const uint8_t *src, size_t n, int fmt, int K, int N,
         else if (jobs[i].g1 > jobs[i].g0) qte_w5_job(&jobs[i]);
     }
     free(f16);
+    for (int i = 0; i < NT; ++i) if (jobs[i].err) return -1;
     return 0;
 }
 
@@ -850,6 +851,12 @@ struct qte_sess_s {
 static int load_layer_into_slot(qte_sess_t *s, int layer, int slot, uint64_t *bytes_read, int *hit) {
     *bytes_read = 0;
     *hit = 0;
+    /* Start each file once per pass, including the transition from resident
+     * to streamed layers. Previously all four hints ran on every cache miss. */
+    const int ahead = layer + 4;
+    if (ahead < QTE_L && !s->res[ahead] && s->w_fds[ahead] >= 0) {
+        posix_fadvise(s->w_fds[ahead], 0, (off_t)s->wl[ahead], POSIX_FADV_WILLNEED);
+    }
     const size_t n = s->wl[layer];
     if (s->res[layer]) {
         parallel_read_or_copy(-1, s->res[layer], (uint8_t *)s->wb[slot], n);
@@ -858,12 +865,6 @@ static int load_layer_into_slot(qte_sess_t *s, int layer, int slot, uint64_t *by
     }
     int fd = s->w_fds[layer];
     if (fd < 0) return -2;
-    /* Advise kernel to start reading the next four layers ahead. */
-    for (int d = 1; d <= 4; d++) {
-        if (layer + d < QTE_L && !s->res[layer + d] && s->w_fds[layer + d] >= 0) {
-            posix_fadvise(s->w_fds[layer + d], 0, (off_t)s->wl[layer + d], POSIX_FADV_WILLNEED);
-        }
-    }
     if (parallel_read_or_copy(fd, NULL, (uint8_t *)s->wb[slot], n) != 0) return -2;
     *bytes_read = n;
     /* Opportunistically cache into host RAM if within safe budget. */
@@ -1139,6 +1140,30 @@ static void qte_map_wb(qte_sess_t *s) {
     }
 }
 
+// The encoder and refiner share two streaming buffers. Between prompts they
+// contain no state, so drawing can borrow their RAM without losing the session.
+static void release_weight_buffers(qte_sess_t *s) {
+    qte_unmap_wb(s);
+    for (int i = 0; i < 2; ++i) {
+        if (s->wb[i]) rpcmem_free(s->wb[i]);
+        s->wb[i] = NULL;
+    }
+}
+
+static int prepare_weight_buffers(qte_sess_t *s) {
+    if (!s->wb[0]) {
+        for (int i = 0; i < 2; ++i) {
+            s->wb[i] = qte_ralloc(s->wb_bytes);
+            if (!s->wb[i]) {
+                release_weight_buffers(s);
+                return -3;
+            }
+        }
+    }
+    qte_map_wb(s);
+    return 0;
+}
+
 static void sess_destroy(qte_sess_t *s) {
     if (!s) return;
     if (s->io_ok) io_destroy(&s->io);
@@ -1146,9 +1171,7 @@ static void sess_destroy(qte_sess_t *s) {
     trim_resident_layers(s);
     pfx_clear(&s->pfx);
     close_aux_map(s);
-    qte_unmap_wb(s);
-    if (s->wb[0]) rpcmem_free(s->wb[0]);
-    if (s->wb[1]) rpcmem_free(s->wb[1]);
+    release_weight_buffers(s);
     if (s->act) rpcmem_free(s->act);
     if (s->yo) rpcmem_free(s->yo);
     if (s->scr) rpcmem_free(s->scr);
@@ -1297,15 +1320,12 @@ JNIEXPORT jlong JNICALL MQTE(create)(
         if (s->wl[i] > mx) mx = s->wl[i];
     }
     s->wb_bytes = aligned16k(mx);
-    s->wb[0] = (uint16_t *)qte_ralloc(mx);
-    s->wb[1] = (uint16_t *)qte_ralloc(mx);
-    if (!s->wb[0] || !s->wb[1]) goto fail;
 
     /* Optional static FastRPC map of the 2 streaming buffers (best-effort, unmapped before DiT). */
     s->rpcmem_to_fd_fn = (int (*)(void *))dlsym(RTLD_DEFAULT, "rpcmem_to_fd");
     s->fastrpc_map = (int (*)(int, int, void *, int, size_t, int))dlsym(RTLD_DEFAULT, "fastrpc_mmap");
     s->fastrpc_unmap = (int (*)(int, int, void *, size_t))dlsym(RTLD_DEFAULT, "fastrpc_munmap");
-    qte_map_wb(s);
+    if (prepare_weight_buffers(s)) goto fail;
 
     /* Preload all 32 .f32 norm/conv files (~4 MiB) + final norm + open weight fds. */
     char embp[640];
@@ -1336,9 +1356,6 @@ JNIEXPORT jlong JNICALL MQTE(create)(
     s->res_max = (int)maxResident;
     s->max_layer_bytes = mx;
     s->res_cap = moss_qte_resident_layers((long)availMb, reserve_mb, mx, s->res_max);
-    for (int i = 0; i < 6 && i < QTE_L; i++) {
-        if (s->w_fds[i] >= 0) posix_fadvise(s->w_fds[i], 0, (off_t)s->wl[i], POSIX_FADV_WILLNEED);
-    }
 
     jint info[4] = {s->fmt, s->res_cap, s->wb_mapped, s->use_v81};
     (*env)->SetIntArrayRegion(env, jinfo, 0, 4, info);
@@ -1427,11 +1444,11 @@ static int qte_run_batch(qte_sess_t *s, const int *ids, const int *lens, int B, 
     }
 
     if (total_run <= 0 || total_run > INT32_MAX / (2 * QTE_IN_L) - 64) return -4;
-    qte_map_wb(s);
     const int M = (s->fmt == 3 || s->fmt == 4)
         ? ((total_run + 63) / 64 * 64)
         : ((total_run + 31) / 32 * 32);
-    int err = ensure_buffers(s, M, max_run);
+    int err = prepare_weight_buffers(s);
+    if (!err) err = ensure_buffers(s, M, max_run);
     if (err) {
         if (save_pfx) pfx_clear(&s->pfx);
         return err;
@@ -1442,6 +1459,12 @@ static int qte_run_batch(qte_sess_t *s, const int *ids, const int *lens, int B, 
     uint64_t bytes_read = 0;
     int cache_hits = 0;
 
+    /* Only the I/O worker touches wb[0] until io_wait. Embeddings use x. */
+    for (int i = 0; i < 4; ++i) {
+        if (!s->res[i] && s->w_fds[i] >= 0)
+            posix_fadvise(s->w_fds[i], 0, (off_t)s->wl[i], POSIX_FADV_WILLNEED);
+    }
+    io_start(&s->io, 0, 0);
     /* Embedding lookup via persistent fd + pread. */
     {
         const int64_t ts = micros();
@@ -1464,23 +1487,14 @@ static int qte_run_batch(qte_sess_t *s, const int *ids, const int *lens, int B, 
         }
         t_emb = micros() - ts;
     }
+    /* Drain on every exit, including a bad token or a short embedding read. */
+    const int64_t prime_start = micros();
+    const int prime_err = io_wait(&s->io, &bytes_read, &cache_hits);
+    t_wait += micros() - prime_start;
+    if (!err) err = prime_err;
     if (err) {
         if (save_pfx) pfx_clear(&s->pfx);
         return err;
-    }
-
-    /* Prime layer 0 into wb[0]. */
-    {
-        const int64_t ts = micros();
-        uint64_t br = 0; int hit = 0;
-        err = load_layer_into_slot(s, 0, 0, &br, &hit);
-        bytes_read += br;
-        cache_hits += hit;
-        t_wait += micros() - ts;
-        if (err) {
-            if (save_pfx) pfx_clear(&s->pfx);
-            return err;
-        }
     }
 
     const int fl = moss_qte_linear_flags(s->fmt);
@@ -1652,6 +1666,9 @@ layer_join:
     stats_out[7] = s->res_count;
     stats_out[8] = (jlong)bytes_read;
     stats_out[9] = cache_hits;
+    stats_out[10] = use_pfx ? 1 : 0;
+    stats_out[11] = use_pfx ? pfx_P : 0;
+    stats_out[12] = save_pfx ? pfx_P : 0;
     return err;
 }
 
@@ -1660,7 +1677,7 @@ JNIEXPORT jint JNICALL MQTE(encodeNative)(
         jfloatArray jout, jlongArray jstats, jlong availMb) {
     (void)obj;
     qte_sess_t *s = (qte_sess_t *)(intptr_t)jh;
-    if (!s || !jids || !jout || !jstats || (*env)->GetArrayLength(env, jstats) < 10) return -1;
+    if (!s || !jids || !jout || !jstats || (*env)->GetArrayLength(env, jstats) < 13) return -1;
     const int T = (*env)->GetArrayLength(env, jids);
     if (T <= 0 || (*env)->GetArrayLength(env, jout) < T * QTE_D) return -4;
 
@@ -1669,11 +1686,11 @@ JNIEXPORT jint JNICALL MQTE(encodeNative)(
     if (!ids || !out) { free(ids); free(out); return -3; }
     (*env)->GetIntArrayRegion(env, jids, 0, T, ids);
 
-    jlong stats[10] = {0};
+    jlong stats[13] = {0};
     int lens[1] = {T};
     int err = qte_run_batch(s, ids, lens, 1, (int)prefixHint, out, stats, (long)availMb);
     if (!err) (*env)->SetFloatArrayRegion(env, jout, 0, T * QTE_D, out);
-    (*env)->SetLongArrayRegion(env, jstats, 0, 10, stats);
+    (*env)->SetLongArrayRegion(env, jstats, 0, 13, stats);
     free(ids);
     free(out);
     return err;
@@ -1684,7 +1701,7 @@ JNIEXPORT jint JNICALL MQTE(encodeBatchNative)(
         jfloatArray jout, jlongArray jstats, jlong availMb) {
     (void)obj;
     qte_sess_t *s = (qte_sess_t *)(intptr_t)jh;
-    if (!s || !jids || !jlens || !jout || !jstats || (*env)->GetArrayLength(env, jstats) < 10) return -1;
+    if (!s || !jids || !jlens || !jout || !jstats || (*env)->GetArrayLength(env, jstats) < 13) return -1;
     const int B = (*env)->GetArrayLength(env, jlens);
     const int total = (*env)->GetArrayLength(env, jids);
     if (B <= 0 || B > QTE_MAX_BATCH || total <= 0 || (*env)->GetArrayLength(env, jout) < total * QTE_D) return -4;
@@ -1703,10 +1720,10 @@ JNIEXPORT jint JNICALL MQTE(encodeBatchNative)(
     if (!ids || !out) { free(ids); free(out); return -3; }
     (*env)->GetIntArrayRegion(env, jids, 0, total, ids);
 
-    jlong stats[10] = {0};
+    jlong stats[13] = {0};
     int err = qte_run_batch(s, ids, lens, B, 0, out, stats, (long)availMb);
     if (!err) (*env)->SetFloatArrayRegion(env, jout, 0, total * QTE_D, out);
-    (*env)->SetLongArrayRegion(env, jstats, 0, 10, stats);
+    (*env)->SetLongArrayRegion(env, jstats, 0, 13, stats);
     free(ids);
     free(out);
     return err;
@@ -1826,8 +1843,7 @@ JNIEXPORT jint JNICALL MQTE(refineNative)(
     if (!s->aux_map) return -2;
 
     const int M = (T + 31) / 32 * 32;
-    if (ensure_buffers(s, M, T) != 0) return -3;
-    qte_map_wb(s);
+    if (prepare_weight_buffers(s) || ensure_buffers(s, M, T)) return -3;
 
     jlong woffs[11], boffs[11], noffs[8];
     (*env)->GetLongArrayRegion(env, jwoffs, 0, 11, woffs);
@@ -1914,6 +1930,23 @@ done:
 JNIEXPORT void JNICALL MQTE(trim)(JNIEnv *env, jobject obj, jlong jh) {
     (void)env; (void)obj;
     trim_resident_layers((qte_sess_t *)(intptr_t)jh);
+}
+
+JNIEXPORT void JNICALL MQTE(reclaimNative)(JNIEnv *env, jobject obj, jlong jh, jlong bytes) {
+    (void)env; (void)obj;
+    qte_sess_t *s = (qte_sess_t *)(intptr_t)jh;
+    if (!s || bytes <= 0) return;
+    size_t resident_bytes[QTE_L];
+    for (int i = 0; i < QTE_L; ++i) resident_bytes[i] = s->res[i] ? s->wl[i] : 0;
+    trim_resident_to(s, moss_qte_keep_for_reclaim(resident_bytes, (size_t)bytes));
+}
+
+JNIEXPORT jboolean JNICALL MQTE(releaseBuffersNative)(JNIEnv *env, jobject obj, jlong jh, jlong shortfall) {
+    (void)env; (void)obj;
+    qte_sess_t *s = (qte_sess_t *)(intptr_t)jh;
+    if (!s || !s->wb[0] || shortfall <= 0 || (uint64_t)shortfall > 2 * s->wb_bytes) return JNI_FALSE;
+    release_weight_buffers(s);
+    return JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL MQTE(unmapDspNative)(JNIEnv *env, jobject obj, jlong jh) {

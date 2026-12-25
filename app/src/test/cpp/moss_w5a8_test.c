@@ -91,7 +91,7 @@ static double verify_matrix(const __fp16 *w16, size_t n, int K, const char *labe
     int8_t *dsp_grp = (int8_t *)malloc(nb * 2048);
     assert(w5 && rec_s8 && dsp_grp);
 
-    moss_w5_quant_range(w16, w5, n, K, 0, ng, rec_s8);
+    assert(moss_w5_quant_range(w16, w5, n, K, 0, ng, rec_s8) == 0);
 
     const uint8_t *meta_base = w5 + n / 2 + n / 8;
     double err_sq = 0.0, ref_sq = 0.0;

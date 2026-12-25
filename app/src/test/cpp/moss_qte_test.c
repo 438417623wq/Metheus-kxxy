@@ -40,6 +40,12 @@ int main(void) {
     assert(qte_worker_floats(16384) == 16384u);
     assert(qte_worker_floats(16400) == 16400u);
     /* 1. Host-RAM resident layer budget safety checks. */
+    const size_t resident_bytes[QTE_L] = { 120, 100, 0, 120, 100 };
+    assert(moss_qte_keep_for_reclaim(resident_bytes, 0) == QTE_L);
+    assert(moss_qte_keep_for_reclaim(resident_bytes, 100) == 4);
+    assert(moss_qte_keep_for_reclaim(resident_bytes, 101) == 3);
+    assert(moss_qte_keep_for_reclaim(resident_bytes, 221) == 1);
+    assert(moss_qte_keep_for_reclaim(resident_bytes, 500) == 0);
     const size_t q8_layer = 232013824UL; /* ~221.3 MiB */
     assert(moss_qte_resident_layers(4000, 4800, q8_layer, 10) == 0);
     assert(moss_qte_resident_layers(4800, 4800, q8_layer, 10) == 0);

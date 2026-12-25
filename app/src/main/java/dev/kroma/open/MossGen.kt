@@ -2,6 +2,29 @@ package dev.kroma.open
 
 import java.io.File
 
+/** A preheated chat engine must have the same weights, adapter set and DSP mode as drawing. */
+internal class MossEngineOptions(prefs: android.content.SharedPreferences, width: Int, height: Int) {
+    val fast = Kxxy.mossFast(prefs)
+    val requested = fast && prefs.getBoolean(Kxxy.MOSS_NATIVE, false)
+    val native = requested && MossBridge.ready
+    val full = native && (Kxxy.mossFullRes(prefs) || (width == 512 && height == 512)) && prefs.getBoolean(Kxxy.MOSS_CORE, false)
+    val fusion = full && prefs.getBoolean(Kxxy.MOSS_V81, false)
+    private val autoBake = Kxxy.mossAutoBake(prefs)
+    private val int8 = Kxxy.mossInt8(prefs)
+    private val w5 = Kxxy.mossW4a8(prefs)
+
+    fun open(dir: File, rows: Int, set: File?, log: (String) -> Unit) =
+        Engine.openK2(dir, rows, log = log, set = set, fullMoss = full, fusionV81 = fusion,
+            autoBake = autoBake, int8Mode = int8, w4a8Mode = w5)
+
+    fun cachedBake(dir: File, rows: Int, set: File?): File? {
+        if (MossCore.packedW5(dir)) return null
+        val kind = Engine.k2Kind(rows, full, fusion)
+        val format = Engine.mossBakeFormat(kind, set, autoBake, int8, w5) ?: return null
+        return MossCore.cachedBake(dir, set, format)
+    }
+}
+
 /**
  * MOSS-Image (OpenMOSS, Apache 2.0): the 42 blocks on the DSP through the Krea path in MOSS
  * mode (kconv's weights_b<i>.f16 / params_b<i>.f32 with moss.txt), everything else here on the CPU from moss_aux.f16.
@@ -91,13 +114,13 @@ class MossGen(private val dir: File, private val log: (String) -> Unit = {}) : A
             return (mean to std).also { synchronized(this) { cachedVaeBn = rev to it } }
         }
         /** the release's latent step (batch-norm undone, 2 x 2 unpatchify: channel c * 4 + 2 py + px) and the DSP's decoder */
-        fun decode(x0: FloatArray, gh: Int, gw: Int, vae: File): android.graphics.Bitmap {
+        fun decode(x0: FloatArray, gh: Int, gw: Int, vae: File, decoderEligible: Boolean = false): android.graphics.Bitmap {
             val (mean, std) = vaeBn(vae)
             val H = 2 * gh; val W = 2 * gw
             val tm = IntArray(32)
             // Try fused private v81 VAE (single-pass BN + unpatchify + HMX layout in C, persistent 7+1 crew + static weights) first.
             if (8 * maxOf(H, W) <= Engine.VDEC_WHOLE) {
-                MossCore.vdecLatent(vae, x0, mean, std, gh, gw, tm)?.let { px ->
+                MossCore.vdecLatent(vae, x0, mean, std, gh, gw, decoderEligible, tm)?.let { px ->
                     Logs.add("  vae on v81 DSP: product ${tm[24] / 1000} (fill ${tm[29] / 1000}) norm ${tm[27] / 1000} add ${tm[28] / 1000} ms")
                     return android.graphics.Bitmap.createBitmap(px, 8 * W, 8 * H, android.graphics.Bitmap.Config.ARGB_8888)
                 }
@@ -185,13 +208,9 @@ class MossGen(private val dir: File, private val log: (String) -> Unit = {}) : A
     // established MossAux path if this model/engine cannot run the projection on HMX.
     private val hmxVideoDisabled = HashSet<String>()
     private val hmxVideoLogged = HashSet<String>()
-    internal var fast = false
-    internal var nativeHost = false
-    internal var fullMoss = false
-    internal var fusionV81 = false
-    internal var autoBake = false
-    internal var int8Mode = false
-    internal var w4a8Mode = false
+    internal var engineOptions: MossEngineOptions? = null
+    private val fast get() = engineOptions?.fast == true
+    private val nativeHost get() = engineOptions?.native == true
     internal var teaCache = false
     internal var useQteRefine = true
     internal var useQteRefineCache = true
@@ -319,16 +338,17 @@ class MossGen(private val dir: File, private val log: (String) -> Unit = {}) : A
     }
 
     private var eng: Engine.K2? = null; private var engRows = 0; private var ropeFor = ""
+    internal val decoderEligible get() = eng?.decoderEligible == true
     /** Acquire on the drawing worker. Only ordinary file reads may overlap text encoding. */
     @Synchronized fun open(l: Int) {
         if (eng != null && engRows >= l) return
         val started = android.os.SystemClock.elapsedRealtime()
         Resident.park(eng); eng = null
-        eng = Engine.openK2(dir, l, log = log, set = loraSet, fullMoss = fullMoss, fusionV81 = fusionV81,
-            autoBake = autoBake, int8Mode = int8Mode, w4a8Mode = w4a8Mode)
+        val options = engineOptions
+        eng = (if (options != null) options.open(dir, l, loraSet, log) else Engine.openK2(dir, l, log = log, set = loraSet))
             ?: error(Engine.loraError ?: "the engine could not open $dir")
         engRows = l
-        if (fullMoss) log("moss core: active=" + (eng?.core != null))
+        if (options?.full == true) log("moss core: active=" + (eng?.core != null))
         log("moss: acquire K2 including adapters "+ (android.os.SystemClock.elapsedRealtime() - started) + " ms")
         ropeFor = ""; bufs.forEach { Engine.freeDirect(it) }; bufs.clear(); seqB = buf(l.toLong() * D * 4); cosBB = buf(l.toLong() * 64 * 4); sinBB = buf(l.toLong() * 64 * 4); tvB = buf(6L * D * 4)
     }
@@ -347,12 +367,20 @@ class MossGen(private val dir: File, private val log: (String) -> Unit = {}) : A
             ?: FloatArray(n * C).also { tokenBuffer = it } else FloatArray(n * C)
         for (c in 0 until C) for (i in 0 until n) tok[i * C + c] = x[c * n + i]
         val seq = seqB!!.asFloatBuffer()
-        var packed = false
-        val vid = videoLin("video_embedder", tok, n, if (!nativeHost) null else { image, bias ->
-            MossBridge.pack(seqB!!, image, bias, txt, t).also { packed = it }
-        })
-        if (!packed) {
-            seq.put(vid); seq.put(txt, 0, t * D); while (seq.hasRemaining()) seq.put(0f); seq.rewind()
+        val core = eng!!.core
+        val direct = core?.takeIf { nativeHost && gh == 32 && gw == 32 && it.engineLabel == "Q4" }
+        val directInput = direct != null && "video_embedder" !in hmxVideoDisabled && direct.packVideo(
+            shapes.getValue("video_embedder.weight").second, seq, tok,
+            shapes["video_embedder.bias"]?.let { vec("video_embedder.bias") }, txt, t)
+        var packed = directInput
+        val vid = if (directInput) null else {
+            val image = videoLin("video_embedder", tok, n, if (!nativeHost) null else { data, bias ->
+                MossBridge.pack(seqB!!, data, bias, txt, t).also { packed = it }
+            })
+            if (!packed) {
+                seq.put(image); seq.put(txt, 0, t * D); while (seq.hasRemaining()) seq.put(0f); seq.rewind()
+            }
+            image
         }
         // the RoPE tables are the same every step: filled once per size and text length
         val ropeKey = "$gh x $gw x $t x $l"
@@ -371,25 +399,30 @@ class MossGen(private val dir: File, private val log: (String) -> Unit = {}) : A
             eng!!.step(seq, tv, cosB, sinB, n + t, l, 0, 0)
         }
         val headStart = android.os.SystemClock.elapsedRealtime()
-        val core = eng!!.core
         val dspMs = if (core != null) {
             prof?.addMoss(core.stats)
             core.stats[0] / 1000
         } else prof?.add()?.let { Math.round(it * 1000) }
-        val out = if (fast) vid else FloatArray(n * D)
         val hd = mods.second; val nw = vec("final_norm_video.weight")
-        val fused = nativeHost && out.size == n * D && MossBridge.head(seqB!!, out, nw, hd)
-        if (!fused) { seq.rewind(); seq.get(out) }
-        val y = if (fused) out else if (fast) {
-            check(nw.size == D && out.size == n * D)
-            MossFast.head(out, nw, hd)
-            out
-        } else {
-            val normalized = rms(out, n, D, nw)
-            for (i in 0 until n) for (c in 0 until D) normalized[i * D + c] = normalized[i * D + c] * (1f + hd[D + c]) + hd[c]
-            normalized
+        val directHead = direct != null && "final_linear_video" !in hmxVideoDisabled &&
+            "final_linear_video.bias" !in shapes && direct.projectHead(
+                shapes.getValue("final_linear_video.weight").second, seq, nw, hd, tok)
+        var fused = directHead
+        val v = if (directHead) tok else {
+            val out = if (fast && vid != null) vid else FloatArray(n * D)
+            fused = nativeHost && out.size == n * D && MossBridge.head(seqB!!, out, nw, hd)
+            if (!fused) { seq.rewind(); seq.get(out) }
+            val y = if (fused) out else if (fast) {
+                check(nw.size == D && out.size == n * D)
+                MossFast.head(out, nw, hd)
+                out
+            } else {
+                val normalized = rms(out, n, D, nw)
+                for (i in 0 until n) for (c in 0 until D) normalized[i * D + c] = normalized[i * D + c] * (1f + hd[D + c]) + hd[c]
+                normalized
+            }
+            videoLin("final_linear_video", y, n)
         }
-        val v = videoLin("final_linear_video", y, n)
         if (BuildConfig.MOSS_BENCH) {
             val headMs = GenStats.now() - headStart
             MossPerf.record(MossPerf.Event.STEP, blocksStart - inputStart, headStart - blocksStart,
@@ -397,7 +430,7 @@ class MossGen(private val dir: File, private val log: (String) -> Unit = {}) : A
         }
         log("moss: blocks "+ (headStart - blocksStart) + " ms, output head "+ (android.os.SystemClock.elapsedRealtime() - headStart) + " ms" +
             ", input "+ (blocksStart - inputStart) + " ms, dsp "+ (dspMs ?: "n/a") + " ms, pack=" + packed + ", head=" + fused +
-            core?.timing().orEmpty())
+            (if (direct != null) ", direct_input=$directInput, direct_head=$directHead" else "") + core?.timing().orEmpty())
         val r = FloatArray(C * n); for (i in 0 until n) for (c in 0 until C) r[c * n + i] = v[i * C + c]
         return r
     }
@@ -535,10 +568,19 @@ class MossGen(private val dir: File, private val log: (String) -> Unit = {}) : A
             if (m > 0L) "${c.engineLabel} $m/42" else c.engineLabel
         } ?: "stock"
         GenStats.record("dit", samplingStart, tag = ditTag)
+        if (BuildConfig.MOSS_BENCH) {
+            val format = when (eng?.core?.engineLabel) {
+                "Q4" -> 4L
+                "W5A8" -> 5L
+                "INT8" -> 8L
+                else -> 0L
+            }
+            MossPerf.record(MossPerf.Event.BACKBONE, format)
+        }
         MossPerf.record(MossPerf.Event.DIT, GenStats.now() - samplingStart)
         prof.line()?.let(log)
-        // Adaptively unmap DSP static VA before VAE decode based on output pixel count (keeps ~24-28 layers at 512x512,
-        // ~15 layers at 1024x1024 so first-try VAE succeeds without retry), while keeping all 42 host weight buffers resident.
+        // The private 512 decoder can share the DSP address space with all 42 standalone Q4 weights.
+        // Larger decodes and other formats release mappings according to the pixel budget.
         eng?.core?.unmapBeforeVae(partial = partialUnmap, pixels = (16 * gh) * (16 * gw))
         return x0
     }
@@ -552,7 +594,7 @@ class MossGen(private val dir: File, private val log: (String) -> Unit = {}) : A
  */
 object MossText {
     private var tokDir: File? = null; private var tok: QwenTok? = null; private var loading: Thread? = null
-    private var lastKey = ""; private var last: FloatArray? = null
+    private var lastKey = ""; private var last: MossTextEncoding? = null
     @Synchronized fun clear() { lastKey = ""; last = null }
     /** starts reading the tokenizer in the background (the model was just chosen) */
     @Synchronized fun warm(dir: File) {
@@ -572,21 +614,59 @@ object MossText {
         return 1 + tokenizer(dir).encode("user\n$f, ").size
     }
     fun qteCacheKey(qteDir: File, ids: IntArray, fastQte: Boolean): String =
-        "qte|$fastQte|" + revision(qteDir) + "|" + ids.joinToString(",")
+        qteCacheKey(revision(qteDir), ids, fastQte)
+    fun qteCacheKey(revision: String, ids: IntArray, fastQte: Boolean): String =
+        "qte|$fastQte|$revision|" + ids.joinToString(",")
     fun refineCacheKey(engDir: File, encoderKey: String): String {
         val f = File(engDir, "moss_aux.f16")
         val shapes = File(engDir, "moss_aux.json")
         return "ref|${f.absolutePath}:${f.length()}:${f.lastModified()}|${shapes.length()}:${shapes.lastModified()}|$encoderKey"
     }
-    /** the encoder's output for [ids] (the same ids and folder as last time: the kept one) */
-    fun hidden(qteDir: File, ids: IntArray, log: (String) -> Unit = {}, fastQte: Boolean = false, prefixHint: Int = 0, allowPrefixCache: Boolean = true): Pair<FloatArray, Int> {
+    /** the encoder's output and the real backend/cache measurements for [ids] */
+    internal fun hiddenDetailed(
+        qteDir: File,
+        ids: IntArray,
+        log: (String) -> Unit = {},
+        fastQte: Boolean = false,
+        prefixHint: Int = 0,
+        allowPrefixCache: Boolean = true,
+        source: String = "direct",
+        batchSize: Int = 1
+    ): MossTextEncoding {
         val key = if (Resident.managesText) "" else qteCacheKey(qteDir, ids, fastQte)
-        if (!Resident.managesText) synchronized(this) { if (key == lastKey) last?.let { log("  text encoder: the same prompt, kept"); return it to ids.size } }
+        if (!Resident.managesText) synchronized(this) {
+            if (key == lastKey) last?.let {
+                log("  text encoder: the same prompt, kept")
+                return it.copy(info = it.info.copy(source = "session"), cacheHit = true)
+            }
+        }
         val t0 = System.currentTimeMillis()
-        val h = (if (fastQte) MossQte.encode(qteDir, ids, log, prefixHint = prefixHint, allowPrefixCache = allowPrefixCache) else null)
-            ?: (Engine.openQte(qteDir) ?: error("the text encoder could not open $qteDir")).use { it.encode(ids) }
+        val qte = if (fastQte) MossQte.encodeDetailed(qteDir, ids, log, prefixHint = prefixHint, allowPrefixCache = allowPrefixCache) else null
+        val h = qte?.hidden ?: (Engine.openQte(qteDir) ?: error("the text encoder could not open $qteDir")).use { it.encode(ids) }
+        val backend = if (qte != null) "qte" else if (fastQte) "engine_fallback" else "engine"
+        val elapsed = System.currentTimeMillis() - t0
         log("  text encoder: ${ids.size} tokens · ${(System.currentTimeMillis() - t0) / 1000.0}s")
-        if (!Resident.managesText) synchronized(this) { lastKey = key; last = h }
-        return h to ids.size
+        val result = MossTextEncoding(h, ids.size, TextEncodeInfo(
+            format = when (qteDir.name) { "qte_q4" -> "Q4"; "qte_w5a8" -> "W5A8"; else -> "Q8" },
+            backend = backend,
+            source = source,
+            elapsedMs = elapsed,
+            batchSize = batchSize,
+            prefixEnabled = fastQte && allowPrefixCache,
+            qte = qte?.stats
+        ))
+        if (!Resident.managesText) synchronized(this) { lastKey = key; last = result }
+        return result
     }
+
+    /** the encoder's output for callers that do not need detailed cache measurements */
+    fun hidden(qteDir: File, ids: IntArray, log: (String) -> Unit = {}, fastQte: Boolean = false, prefixHint: Int = 0, allowPrefixCache: Boolean = true): Pair<FloatArray, Int> =
+        hiddenDetailed(qteDir, ids, log, fastQte, prefixHint, allowPrefixCache).let { it.hidden to it.tokens }
 }
+
+internal data class MossTextEncoding(
+    val hidden: FloatArray,
+    val tokens: Int,
+    val info: TextEncodeInfo,
+    val cacheHit: Boolean = false
+)

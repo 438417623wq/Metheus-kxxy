@@ -257,7 +257,12 @@ class MainActivity : Activity() {
         LoraBrowse.apiKey = prefs.getString("civitai_key", null)
         // debug builds only: a files/no_filter marker turns the prompt and picture checks off
         Safety.off = BuildConfig.DEBUG && File(filesDir, "no_filter").exists()
-        Advanced.init(this); Advanced.defaultsOf = { Custom.defaults(models.root, it) }
+        Advanced.init(this)
+        Advanced.defaultsOf = { name ->
+            // Basic mode may remember the last fine-tune while drawing with the bundled model.
+            if (Advanced.kind == "moss" && !Advanced.on && Custom.engineDir(models.root, "moss") == null) null
+            else Custom.defaults(models.root, name)
+        }
         if (prefs.contains("kxxy_turbo") || prefs.contains("kxxy_monitor")) prefs.edit().remove("kxxy_turbo").remove("kxxy_monitor").apply()
         if (prefs.getBoolean("api_on", false) && !prefs.getBoolean(Kxxy.ENABLED, false)) {
             prefs.edit().putBoolean(Kxxy.ENABLED, true).putBoolean(Kxxy.FIXED, false).apply()
@@ -629,7 +634,16 @@ class MainActivity : Activity() {
             override fun onTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {} })
         // the first run, before any step count was chosen: the opened model's own usual one (the slider above was made before the model was known)
         stepsSb.max = stepCap(modelId)
-        if (!prefs.contains("steps")) stepsSb.progress = ((when (modelId) { "klein", "klein9" -> 4; "anima" -> Advanced.TURBO.steps; "sdxl" -> 25; else -> 8 }) - MIN_STEPS).coerceIn(0, stepsSb.max)
+        if (!prefs.contains("steps")) {
+            val initialSteps = when (modelId) {
+                "klein", "klein9" -> 4
+                "anima" -> Advanced.TURBO.steps
+                "moss" -> Advanced.mossDefaults(Custom.engineDir(models.root, "moss")?.parentFile?.name.orEmpty()).steps
+                "sdxl" -> 25
+                else -> 8
+            }
+            stepsSb.progress = (initialSteps - MIN_STEPS).coerceIn(0, stepsSb.max)
+        }
         // a second later (the steps of a newly chosen model are set by then), not while a picture is being made
         val warmRun = Runnable { if (modelId == "anima" && !running) AnimaGen.warmMods(models.root, steps(), Advanced.tuning("anima")) { Logs.add(it) } }
         warmHook = { stepsSb.removeCallbacks(warmRun); stepsSb.postDelayed(warmRun, 1000) }
@@ -776,6 +790,7 @@ class MainActivity : Activity() {
                 Advanced.kind = Advanced.kindOf(modelId)
                 // the model's own usual step count
                 val usual = when {
+                    modelId == "moss" -> Advanced.defaults().steps
                     modelId == "anima" || modelId == "krea" && Advanced.custom("krea").isNotEmpty() -> Advanced.defaults().steps
                     modelId == "klein" || modelId == "klein9" -> Advanced.defaults().steps
                     modelId == "sdxl" -> 25
@@ -876,8 +891,22 @@ class MainActivity : Activity() {
         // (fitted to the model as the size sliders are) and seed; null when it started, else why not
         apiModel = { installed.getOrNull(modelAt().coerceIn(0, (installed.size - 1).coerceAtLeast(0)))?.name ?: BuildConfig.APP_NAME }
         apiProps = { val m = installed.getOrNull(modelAt().coerceIn(0, (installed.size - 1).coerceAtLeast(0)))
-            org.json.JSONObject().put("model", m?.id ?: "").put("steps", steps()).also { o ->
-                m?.let { runCatching { curSize(it.id, ratioAt()) }.getOrNull() }?.let { (w, h) -> o.put("width", w).put("height", h) } } }
+            val rIdx = ratioAt(); val mid = m?.id ?: ""; val resOpts = ResidentOptions.read(prefs)
+            org.json.JSONObject().put("model", mid).put("model_name", m?.name ?: "").put("steps", steps())
+                .put("ratio", RATIOS.getOrNull(rIdx)?.first ?: "")
+                .put("fixed_prompt", if (mid.isNotEmpty()) fixedPrompt(mid) else "")
+                .put("auto_translate", prefs.getBoolean("auto_translate", true))
+                .put("fixed_upscale", kxxy().let { it.enabled && it.fixed })
+                .put("accelerated", prefs.getBoolean("tavern_acceleration", false))
+                .put("resident", resOpts.enabled).put("resident_text", resOpts.enabled && resOpts.cache)
+                .put("moss_qte_batch", Kxxy.mossQteBatch(prefs)).put("moss_qte_prefix", Kxxy.mossQtePrefix(prefs))
+                .put("moss_qte_w5a8", Kxxy.mossQteW5A8(prefs)).put("moss_pipeline", Kxxy.mossPipeline(prefs))
+                .also { o ->
+                    m?.let { runCatching { curSize(it.id, rIdx) }.getOrNull() }?.let { (w, h) ->
+                        o.put("width", w).put("height", h)
+                        ResolutionTiers.matchingKey(rIdx, w, h)?.let { o.put("size_tier", it) }
+                    }
+                } }
         apiGo = go@{ r ->
             if (running || exporting) return@go "busy: another generation is running"
             if (noModels || installed.isEmpty()) return@go "no model on this phone yet"

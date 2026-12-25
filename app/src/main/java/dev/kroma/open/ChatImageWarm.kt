@@ -48,7 +48,8 @@ internal fun MainActivity.warmChatImage(job: MainActivity.Job, run: ChatRun) {
                     else -> KreaGen(root,bundle,Logs::add,{}, { !run.active },job.w,job.h).drawingRows
                 }
                 run.checkActive()
-                Engine.openK2(dir,rows,log=Logs::add,set=set)
+                if (id == "moss") MossEngineOptions(prefs, job.w, job.h).open(dir, rows, set, Logs::add)
+                else Engine.openK2(dir, rows, log = Logs::add, set = set)
             }
             checkNotNull(handle) { "生图引擎未能打开，请检查模型、LoRA 和可用内存" }
             Resident.park(handle)

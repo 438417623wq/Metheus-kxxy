@@ -1,4 +1,4 @@
-// High-speed multithreaded BF16 + FP32 LoRA merger & Q4 HMX quantizer for MOSS-Image.
+// Multithreaded BF16 + FP32 LoRA merger & Q4 / W5A8 quantizer for MOSS-Image.
 // Matches engine/src/kengine.c (quant_mat) and MossGen.kt (moss_aux.f16 / params_b*.f32) bit-for-bit.
 // Built with Zig 0.17.0 (-O3) on Windows x86_64.
 #define _CRT_SECURE_NO_WARNINGS
@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
+#include "../app/src/main/cpp/moss_w5a8.h"
 
 static inline float bf16_to_f32(uint16_t b) {
     uint32_t u = (uint32_t)b << 16;
@@ -107,7 +108,7 @@ static wchar_t *utf8_to_wide(const char *s) {
     return w;
 }
 
-/* Quantize one matrix W_base[N x K] (bf16) + scale * B[N x R] @ A[R x K] (fp32) into Q4 HMX format.
+/* Quantize one matrix W_base[N x K] (bf16) + scale * B[N x R] @ A[R x K] (fp32).
  * Base row stride is base_K; we take columns [k_off .. k_off + K - 1].
  * Parallelized over 32-row output strips. */
 typedef struct {
@@ -121,13 +122,15 @@ typedef struct {
     int s0, s1; /* strip range in [0 .. N/32) */
     float max_abs;
     int nonfinite;
-} q4_job_t;
+    __fp16 *w5_input;
+} merge_job_t;
 
-static DWORD WINAPI q4_worker(LPVOID arg) {
-    q4_job_t *j = (q4_job_t *)arg;
+static DWORD WINAPI merge_worker(LPVOID arg) {
+    merge_job_t *j = (merge_job_t *)arg;
     const int K = j->K, R = j->R, nb_k = K / 32;
     const float sc = j->scale;
     float *rows = (float *)malloc((size_t)32 * K * sizeof(float));
+    if (!rows) { j->nonfinite = 1; return 1; }
     uint8_t u_blk[1024];
     float local_max = 0.f;
     int bad = 0;
@@ -150,6 +153,20 @@ static DWORD WINAPI q4_worker(LPVOID arg) {
         }
         for (int kb = 0; kb < nb_k; kb++) {
             const size_t blk_idx = (size_t)strip * nb_k + kb;
+            if (j->w5_input) {
+                // The phone's quantizer takes 32x32 HMX tiles, adjacent K pairs interleaved by channel.
+                __fp16 *tile = j->w5_input + blk_idx * 1024;
+                for (int c = 0; c < 32; ++c) {
+                    const float *src = rows + (size_t)c * K + kb * 32;
+                    for (int k = 0; k < 32; ++k) {
+                        const float v = src[k];
+                        if (!isfinite(v) || fabsf(v) > 65504.f) bad = 1;
+                        if (fabsf(v) > local_max) local_max = fabsf(v);
+                        tile[32 * (k & ~1) + 2 * c + (k & 1)] = (__fp16)v;
+                    }
+                }
+                continue;
+            }
             uint16_t *sc_out = j->dst_scales + blk_idx * 32;
             uint8_t *pk_out = j->dst_packed + blk_idx * 512;
             const int k0 = kb * 32;
@@ -184,37 +201,51 @@ static DWORD WINAPI q4_worker(LPVOID arg) {
         }
     }
     free(rows);
+    if (j->w5_input && !bad) {
+        bad = moss_w5_quant_range(j->w5_input, j->dst_packed, (size_t)j->N * K, K, j->s0 / 2, j->s1 / 2, NULL);
+    }
     j->max_abs = local_max;
     j->nonfinite = bad;
     return 0;
 }
 
-static int run_q4_matrix(
+static int use_w5a8;
+
+static int merge_matrix(
     const uint16_t *w_bf16, int base_K, int k_off,
     const float *lora_a, int lora_a_K, const float *lora_b, int R, float scale,
     int N, int K, uint8_t *out_buf, int nthreads, float *max_abs_out) {
     const size_t n_elems = (size_t)N * K;
     uint8_t *dst_packed = out_buf;
     uint16_t *dst_scales = (uint16_t *)(out_buf + n_elems / 2);
-    const int strips = N / 32;
+    // Whole pairs of strips belong to one worker, including the final W5 packing.
+    if (N % 64) return -1;
+    const int groups = N / 64;
+    __fp16 *w5_input = use_w5a8 ? malloc(n_elems * sizeof(__fp16)) : NULL;
+    if (use_w5a8 && !w5_input) return -1;
     if (nthreads > 32) nthreads = 32;
     if (nthreads < 1) nthreads = 1;
-    if (nthreads > strips) nthreads = strips;
+    if (nthreads > groups) nthreads = groups;
 
-    q4_job_t jobs[32];
+    merge_job_t jobs[32];
     HANDLE th[32];
     for (int t = 0; t < nthreads; t++) {
-        jobs[t] = (q4_job_t){
+        jobs[t] = (merge_job_t){
             w_bf16, lora_a, lora_b, N, K, R, base_K, k_off, lora_a_K, scale,
-            dst_packed, dst_scales, strips * t / nthreads, strips * (t + 1) / nthreads, 0.f, 0
+            dst_packed, dst_scales, 2 * (groups * t / nthreads), 2 * (groups * (t + 1) / nthreads), 0.f, 0, w5_input
         };
-        if (t > 0) th[t] = CreateThread(NULL, 0, q4_worker, &jobs[t], 0, NULL);
+        if (t > 0) {
+            th[t] = CreateThread(NULL, 0, merge_worker, &jobs[t], 0, NULL);
+            if (!th[t]) merge_worker(&jobs[t]);
+        }
     }
-    q4_worker(&jobs[0]);
+    merge_worker(&jobs[0]);
     for (int t = 1; t < nthreads; t++) {
+        if (!th[t]) continue;
         WaitForSingleObject(th[t], INFINITE);
         CloseHandle(th[t]);
     }
+    free(w5_input);
     int bad = 0;
     float mx = *max_abs_out;
     for (int t = 0; t < nthreads; t++) {
@@ -225,13 +256,14 @@ static int run_q4_matrix(
     return bad ? -1 : 0;
 }
 
-static size_t q4_bytes(size_t n) { return n / 2 + n / 16; }
+static size_t matrix_bytes(size_t n) { return use_w5a8 ? moss_w5_bytes(n) : n / 2 + n / 16; }
 
 int main(int argc, char **argv) {
-    if (argc < 2) {
-        fprintf(stderr, "Usage: %s <manifest.txt>\n", argv[0]);
+    if (argc < 2 || argc > 3 || (argc == 3 && strcmp(argv[2], "w5a8") != 0)) {
+        fprintf(stderr, "Usage: %s <manifest.txt> [w5a8]\n", argv[0]);
         return 1;
     }
+    use_w5a8 = argc == 3;
     wchar_t *mpath = utf8_to_wide(argv[1]);
     FILE *mf = _wfopen(mpath, L"rb");
     free(mpath);
@@ -250,8 +282,8 @@ int main(int argc, char **argv) {
     HANDLE h_aux = INVALID_HANDLE_VALUE;
 
     /* Reusable scratch buffers for one MOSS block. */
-    const size_t BLOCK_Q4_BYTES = 63700992u;
-    uint8_t *blk_out = (uint8_t *)malloc(BLOCK_Q4_BYTES);
+    const size_t block_bytes = use_w5a8 ? MOSS_W5A8_BYTES : 63700992u;
+    uint8_t *blk_out = (uint8_t *)malloc(block_bytes);
     uint16_t *w_qkv = (uint16_t *)malloc((size_t)9216 * 3072 * 2);
     uint16_t *w_o = (uint16_t *)malloc((size_t)3072 * 3072 * 2);
     uint16_t *w_ug = (uint16_t *)malloc((size_t)16384 * 3072 * 2);
@@ -349,49 +381,49 @@ int main(int argc, char **argv) {
             /* 1. q */
             if (r_q > 0 && (pread_exact(h_lora, lqa, la, (size_t)r_q * 3072 * 4) != 0 ||
                             pread_exact(h_lora, lqb, lb, (size_t)3072 * r_q * 4) != 0)) { err = 15; break; }
-            if (run_q4_matrix(w_qkv, 3072, 0, la, 3072, lb, r_q, sq * strength, 3072, 3072, blk_out + off, nthreads, &mx)) { err = 16; break; }
-            off += q4_bytes((size_t)3072 * 3072);
+            if (merge_matrix(w_qkv, 3072, 0, la, 3072, lb, r_q, sq * strength, 3072, 3072, blk_out + off, nthreads, &mx)) { err = 16; break; }
+            off += matrix_bytes((size_t)3072 * 3072);
 
             /* 2. k */
             if (r_k > 0 && (pread_exact(h_lora, lka, la, (size_t)r_k * 3072 * 4) != 0 ||
                             pread_exact(h_lora, lkb, lb, (size_t)3072 * r_k * 4) != 0)) { err = 15; break; }
-            if (run_q4_matrix(w_qkv + (size_t)3072 * 3072, 3072, 0, la, 3072, lb, r_k, sk * strength, 3072, 3072, blk_out + off, nthreads, &mx)) { err = 16; break; }
-            off += q4_bytes((size_t)3072 * 3072);
+            if (merge_matrix(w_qkv + (size_t)3072 * 3072, 3072, 0, la, 3072, lb, r_k, sk * strength, 3072, 3072, blk_out + off, nthreads, &mx)) { err = 16; break; }
+            off += matrix_bytes((size_t)3072 * 3072);
 
             /* 3. v */
             if (r_v > 0 && (pread_exact(h_lora, lva, la, (size_t)r_v * 3072 * 4) != 0 ||
                             pread_exact(h_lora, lvb, lb, (size_t)3072 * r_v * 4) != 0)) { err = 15; break; }
-            if (run_q4_matrix(w_qkv + (size_t)6144 * 3072, 3072, 0, la, 3072, lb, r_v, sv * strength, 3072, 3072, blk_out + off, nthreads, &mx)) { err = 16; break; }
-            off += q4_bytes((size_t)3072 * 3072);
+            if (merge_matrix(w_qkv + (size_t)6144 * 3072, 3072, 0, la, 3072, lb, r_v, sv * strength, 3072, 3072, blk_out + off, nthreads, &mx)) { err = 16; break; }
+            off += matrix_bytes((size_t)3072 * 3072);
 
             /* 4. o */
             if (r_o > 0 && (pread_exact(h_lora, loa, la, (size_t)r_o * 3072 * 4) != 0 ||
                             pread_exact(h_lora, lob, lb, (size_t)3072 * r_o * 4) != 0)) { err = 15; break; }
-            if (run_q4_matrix(w_o, 3072, 0, la, 3072, lb, r_o, so * strength, 3072, 3072, blk_out + off, nthreads, &mx)) { err = 16; break; }
-            off += q4_bytes((size_t)3072 * 3072);
+            if (merge_matrix(w_o, 3072, 0, la, 3072, lb, r_o, so * strength, 3072, 3072, blk_out + off, nthreads, &mx)) { err = 16; break; }
+            off += matrix_bytes((size_t)3072 * 3072);
 
             /* 5 & 6. ffn_gate (rows 8192..16383 of ffn_up_gate) THEN ffn_up (rows 0..8191) */
             if (r_ug > 0 && (pread_exact(h_lora, luga, la, (size_t)r_ug * 3072 * 4) != 0 ||
                              pread_exact(h_lora, lugb, lb, (size_t)16384 * r_ug * 4) != 0)) { err = 15; break; }
-            if (run_q4_matrix(w_ug + (size_t)8192 * 3072, 3072, 0, la, 3072, lb + (size_t)8192 * r_ug, r_ug, sug * strength, 8192, 3072, blk_out + off, nthreads, &mx)) { err = 16; break; }
-            off += q4_bytes((size_t)8192 * 3072);
-            if (run_q4_matrix(w_ug, 3072, 0, la, 3072, lb, r_ug, sug * strength, 8192, 3072, blk_out + off, nthreads, &mx)) { err = 16; break; }
-            off += q4_bytes((size_t)8192 * 3072);
+            if (merge_matrix(w_ug + (size_t)8192 * 3072, 3072, 0, la, 3072, lb + (size_t)8192 * r_ug, r_ug, sug * strength, 8192, 3072, blk_out + off, nthreads, &mx)) { err = 16; break; }
+            off += matrix_bytes((size_t)8192 * 3072);
+            if (merge_matrix(w_ug, 3072, 0, la, 3072, lb, r_ug, sug * strength, 8192, 3072, blk_out + off, nthreads, &mx)) { err = 16; break; }
+            off += matrix_bytes((size_t)8192 * 3072);
 
             /* 7. ffn_down in 4 quarters of K=2048 */
             if (r_dn > 0 && (pread_exact(h_lora, ldna, la, (size_t)r_dn * 8192 * 4) != 0 ||
                              pread_exact(h_lora, ldnb, lb, (size_t)3072 * r_dn * 4) != 0)) { err = 15; break; }
             for (int q = 0; q < 4; q++) {
-                if (run_q4_matrix(w_dn, 8192, q * 2048, la, 8192, lb, r_dn, sdn * strength, 3072, 2048, blk_out + off, nthreads, &mx)) { err = 16; break; }
-                off += q4_bytes((size_t)3072 * 2048);
+                if (merge_matrix(w_dn, 8192, q * 2048, la, 8192, lb, r_dn, sdn * strength, 3072, 2048, blk_out + off, nthreads, &mx)) { err = 16; break; }
+                off += matrix_bytes((size_t)3072 * 2048);
             }
             if (err) break;
-            if (off != BLOCK_Q4_BYTES) { fprintf(stderr, "Size mismatch %zu != %zu\n", off, BLOCK_Q4_BYTES); err = 17; break; }
+            if (off != block_bytes) { fprintf(stderr, "Size mismatch %zu != %zu\n", off, block_bytes); err = 17; break; }
 
             char wp_utf8[1200];
             snprintf(wp_utf8, sizeof(wp_utf8), "%s/weights_b%d.f16", out_dir, b);
             wchar_t *wp = utf8_to_wide(wp_utf8);
-            if (write_exact(wp, blk_out, BLOCK_Q4_BYTES) != 0) { free(wp); err = 18; break; }
+            if (write_exact(wp, blk_out, block_bytes) != 0) { free(wp); err = 18; break; }
             free(wp);
             printf("block %2d/42 OK (%zu bytes, max|w|=%.4f)\n", b + 1, off, mx);
             fflush(stdout);

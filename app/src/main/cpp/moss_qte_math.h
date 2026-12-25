@@ -46,6 +46,16 @@ static inline int moss_qte_resident_layers(
     return (int)fit;
 }
 
+/* Keep the first layers hot so the ensuing encode can start while later files
+ * are read ahead. An interrupted encode may have populated only some slots. */
+static inline int moss_qte_keep_for_reclaim(const size_t *resident_bytes, size_t need) {
+    for (int i = QTE_L - 1; i >= 0 && need; --i) {
+        if (resident_bytes[i] >= need) return i;
+        need -= resident_bytes[i];
+    }
+    return need ? 0 : QTE_L;
+}
+
 static inline float qte_silu(float v) { return v / (1.f + expf(-v)); }
 static inline float qte_sigm(float v) { return 1.f / (1.f + expf(-v)); }
 static inline float qte_situ(float h, float g) {

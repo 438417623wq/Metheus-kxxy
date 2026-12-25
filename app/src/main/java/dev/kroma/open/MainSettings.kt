@@ -82,7 +82,14 @@ internal fun MainActivity.storageCard(): View {
                     AlertDialog.Builder(this).setTitle(m.name).setItems(arrayOf(
                         if (using) tr(R.string.use_the_built_in_model) else tr(R.string.use_this_model),
                         tr(R.string.delete))) { _, i ->
-                        if (i == 0) { Advanced.setCustom(m.kind, if (using) "" else m.name); fill() }
+                        if (i == 0) {
+                            val selected = if (using) "" else m.name
+                            Advanced.setCustom(m.kind, selected)
+                            if (m.kind == "moss" && Advanced.on && prefs.getString("model", "") == "moss") {
+                                prefs.edit().putInt("steps", Advanced.mossDefaults(selected).steps).apply()
+                            }
+                            fill()
+                        }
                         else ask(m.name, b) { if (using) Advanced.setCustom(m.kind, ""); m.dir.deleteRecursively(); Logs.add("model deleted"); fill() }
                     }.show(); Unit })
             }
@@ -314,7 +321,20 @@ internal fun MainActivity.settings() {
     // the advanced mode: switching it rebuilds the main screen, so the badge appears or goes at once
     val adv = toggle(tr(R.string.opt_extended), Advanced.on) { want ->
         if (running) Advanced.on
-        else { Advanced.on = want; Logs.add("advanced mode $want"); dlg?.dismiss(); route(); want }
+        else {
+            val moss = prefs.getString("model", "") == "moss"
+            val previous = if (moss) Custom.engineDir(models.root, "moss") else null
+            Advanced.on = want
+            if (moss) {
+                val active = Custom.engineDir(models.root, "moss")
+                if (active != previous) {
+                    Resident.release()
+                    val steps = Advanced.mossDefaults(active?.parentFile?.name.orEmpty()).steps
+                    prefs.edit().putInt("steps", steps).apply()
+                }
+            }
+            Logs.add("advanced mode $want"); dlg?.dismiss(); route(); want
+        }
     }
     // the diagnosis log in Settings, not in the extended mode: anyone whose pictures come out broken should be able to turn it on
     // its name, and under it in small print what it is for
@@ -514,7 +534,7 @@ internal fun MainActivity.kxxySettings(tavern: View, stopTavern: () -> Unit): Vi
         }.view.apply { isEnabled = prefs.getBoolean(Kxxy.MOSS_QTE, true) }
         val qteRefineCache = toggle(tr(R.string.kxxy_moss_qte_refine_cache), prefs.getBoolean(Kxxy.MOSS_QTE_REFINE_CACHE, true)) { on ->
             prefs.edit().putBoolean(Kxxy.MOSS_QTE_REFINE_CACHE, on).apply()
-            if (!on) MossQte.trimResident()
+            if (!on) Resident.submit { MossQte.trimResident() }
             on
         }.view
         val qteRefine = toggle(tr(R.string.kxxy_moss_qte_refine), prefs.getBoolean(Kxxy.MOSS_QTE_REFINE, true)) { on ->
@@ -832,7 +852,7 @@ internal fun MainActivity.applyPictureMeta(text: String) {
     if (m.isNotEmpty()) o.optJSONArray("loras")?.let { a -> setLoraList(m, (0 until a.length()).map { i -> a.getJSONObject(i).let { j -> j.getString("name") to j.optInt("pct", 100) } }); got.add("LoRA") }
         ?: o.optString("lora").takeIf { it.isNotEmpty() && m.isNotEmpty() }?.let { setLoraList(m, listOf(it to (o.optDouble("lora_strength", 100.0)).toInt())); got.add("LoRA") }
     // the sampling where the extended settings are on (they are what it is read from there)
-    if (Advanced.on && m in setOf("klein", "klein9") && o.optString("finetune").let { f -> f.isNotEmpty() && Custom.list(models.root, m).any { it.name == f } }) Advanced.setCustom(m, o.optString("finetune"))
+    if (Advanced.on && m in setOf("klein", "klein9", "moss") && o.optString("finetune").let { f -> f.isNotEmpty() && Custom.list(models.root, m).any { it.name == f } }) Advanced.setCustom(m, o.optString("finetune"))
     if (Advanced.on && m in setOf("anima", "krea", "moss", "klein", "klein9", "sdxl")) { val was = Advanced.kind; Advanced.kind = m
         try { pictureSampler(o).takeIf { it.isNotEmpty() }?.let { Advanced.sampler = it }; o.optString("scheduler").takeIf { it.isNotEmpty() }?.let { Advanced.scheduler = it }
               if (o.has("cfg")) Advanced.cfg = o.optDouble("cfg").toFloat(); if (o.has("shift")) Advanced.shift = o.optDouble("shift").toFloat()

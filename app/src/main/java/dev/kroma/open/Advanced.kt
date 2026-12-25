@@ -53,6 +53,7 @@ object Advanced {
     val KREA_TURBO = Defaults("euler", "krea", 3f, 1f, 8)
     val KREA_BASE = Defaults("euler", "simple", 3f, 3.5f, 28)
     val MOSS_TURBO = Defaults("turbo8", "simple", 5f, 1f, 8)
+    fun mossDefaults(name: String) = if (name.isEmpty()) MOSS_TURBO else defaultsOf(name) ?: MOSS_TURBO
     /** FLUX.2 Klein: the built-in models are distilled (4 steps, one pass); a base (not distilled) fine-tune wants CFG and more steps */
     val KLEIN_TURBO = Defaults("euler", "simple", 3f, 1f, 4)
     val KLEIN_BASE = Defaults("euler", "simple", 3f, 4f, 25)
@@ -64,8 +65,7 @@ object Advanced {
         if (kind == "krea") { val m = custom("krea"); return if (m.isEmpty()) KREA_TURBO else defaultsOf(m) ?: if (m.contains("turbo", true)) KREA_TURBO else KREA_BASE }
         if (kind == "klein" || kind == "klein9") { val m = custom(kind); return if (m.isEmpty()) KLEIN_TURBO else defaultsOf(m) ?: if (m.contains("base", true)) KLEIN_BASE else KLEIN_TURBO }
         if (kind == "sdxl") return SDXL_DEFAULT
-        // MOSS-Image: the turbo for the built-in model and a fine-tune alike (its LoRA goes on top of either); Raw sampling when asked
-        if (kind == "moss") { val m = custom("moss"); return if (m.isEmpty()) MOSS_TURBO else defaultsOf(m) ?: MOSS_TURBO }
+        if (kind == "moss") return mossDefaults(custom("moss"))
         val m = custom("anima"); if (m.isEmpty()) return TURBO
         return defaultsOf(m) ?: if (m.contains("turbo", true)) TURBO else BASE
     }

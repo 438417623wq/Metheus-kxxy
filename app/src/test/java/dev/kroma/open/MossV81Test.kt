@@ -8,6 +8,83 @@ import org.junit.rules.TemporaryFolder
 class MossV81Test {
     @get:Rule val tmp = TemporaryFolder()
 
+    @Test fun privateDecoderFollowsOnlyTheCheckedOutEngineAfterQ4MemoryFallback() {
+        // Admission checks lengths only. Link one empty block across the 42 layers.
+        fun layout(name: String, bytes: Long): java.io.File {
+            val dir = tmp.newFolder(name)
+            dir.resolve("moss.txt").writeText("moss")
+            dir.resolve("format.txt").writeText(if (name == "i8") "i8" else "q4")
+            if (name == "w5") dir.resolve("w4a8.txt").writeText("w5a8")
+            fun layers(prefix: String, suffix: String, length: Long) {
+                val first = dir.resolve("${prefix}_b0.$suffix")
+                java.io.RandomAccessFile(first, "rw").use { it.setLength(length) }
+                for (i in 1 until 42) java.nio.file.Files.createLink(
+                    dir.resolve("${prefix}_b$i.$suffix").toPath(), first.toPath())
+            }
+            layers("weights", "f16", bytes)
+            layers("params", "f32", (8L * 3072 + 256) * 4)
+            return dir
+        }
+        val q4 = layout("q4", 63700992L)
+        val i8 = layout("i8", 120324096L)
+        val w5 = layout("w5", 74317824L)
+        fun stock(dir: java.io.File, rows: Int = 1152, free: Long = 4351, keep: Int = 42, fusion: Boolean = true): Engine.K2 {
+            val result = MossCore.open(dir, null, rows, free, keep, fusion) {}
+            assertNull(result.session)
+            return Engine.K2(0, result)
+        }
+        val slot = EngineSlot()
+        val key = DrawingKey("moss-v81", "q4", 1152, 0, 0, null, "run", false)
+        val first = slot.take(key) { stock(q4) } as Engine.K2
+        assertTrue(first.decoderEligible)
+        slot.giveBack(first, true)
+        assertFalse(stock(i8).decoderEligible)
+        assertFalse(stock(w5).decoderEligible)
+        assertFalse(Engine.K2(0).decoderEligible) // stock or Klein bypasses MossCore.open
+        val reused = slot.take(key) { error("unexpected reload") } as Engine.K2
+        assertSame(first, reused)
+        assertTrue(reused.decoderEligible)
+        slot.giveBack(reused, true)
+        val next = slot.take(key.copy(weights = "i8")) { stock(i8) } as Engine.K2
+        assertFalse(next.decoderEligible)
+        slot.clear()
+        assertTrue(stock(q4, rows = 1280).decoderEligible)
+        assertFalse(stock(q4, rows = 1536).decoderEligible)
+        assertFalse(stock(q4, fusion = false).decoderEligible)
+        assertFalse(stock(q4, free = 0).decoderEligible)
+        assertFalse(stock(q4, keep = 39).decoderEligible)
+        assertTrue(q4.resolve("params_b17.f32").delete())
+        assertFalse(stock(q4).decoderEligible)
+    }
+
+    @Test fun onlySmallStandaloneQ4SessionsUseTheSmallerMemoryBudget() {
+        fun minimum(bytes: Long = 63700992L, rows: Int = 1152, adapter: Boolean = false, fusion: Boolean = true) =
+            MossCore.minimumAvailableMb(bytes, rows, adapter, fusion)
+        assertEquals(4352L, minimum())
+        assertEquals(4352L, minimum(rows = 1280))
+        assertEquals(5200L, minimum(adapter = true))
+        assertEquals(5200L, minimum(rows = 1536))
+        assertEquals(5200L, minimum(fusion = false))
+        assertEquals(5200L, minimum(bytes = 74317824L))
+        assertEquals(6800L, minimum(bytes = 120324096L))
+    }
+
+    @Test fun calibrationBelongsToTheLoadedWeightsAdapterAndExactRowCount() {
+        val dir = tmp.newFolder("engine")
+        val adapter = tmp.newFolder("adapter")
+        val set = LoraSet.write(tmp.newFile(".set.txt"), listOf(adapter to 1f))
+        val loaded = MossCore.Calibration(dir, set)
+        val key = loaded.key(1152)
+        assertEquals(key, MossCore.Calibration(dir, set).key(1152))
+        assertNotEquals(key, loaded.key(1280))
+        adapter.resolve("layers.0.proj.q.A.f16").writeBytes(byteArrayOf(1))
+        assertNotEquals(key, MossCore.Calibration(dir, set).key(1152))
+        val plain = MossCore.Calibration(dir, null).key(1152)
+        dir.resolve("weights_b12.f16").writeBytes(byteArrayOf(1))
+        assertNotEquals(plain, MossCore.Calibration(dir, null).key(1152))
+        assertEquals(key, loaded.key(1152))
+    }
+
     @Test fun engineKeySeparatesModesAndRejectsUnsupportedShapes() {
         fun kind(resident: Boolean = true, diag: Boolean = false, rows: Int = 1152,
                  soc: String = "SM8850", model: String = "25102RKBEC", fusion: Boolean = true) =
@@ -35,6 +112,23 @@ class MossV81Test {
         assertEquals(1280, MossCore.reuseRows(1280))
         assertEquals(2560, MossCore.reuseRows(2560))
         assertEquals(2624, MossCore.reuseRows(2624))
+    }
+
+    @Test fun standaloneW5BlocksAreNeverRebakedEvenWithAMissingMarker() {
+        val engine = tmp.newFolder("engine")
+        engine.resolve("moss.txt").writeText("moss")
+        val weights = engine.resolve("weights_b0.f16")
+        weights.writeBytes(byteArrayOf(0))
+        assertFalse(MossCore.packedW5(engine))
+        engine.resolve("w4a8.txt").apply {
+            writeText("w5a8\n")
+            assertTrue(MossCore.packedW5(engine))
+            assertTrue(delete())
+        }
+        java.io.RandomAccessFile(weights, "rw").use { it.setLength(74317824L) }
+        assertTrue(MossCore.packedW5(engine))
+        assertNull(MossCore.bake(engine, null, 2) { fail(it) })
+        assertThrows(IllegalArgumentException::class.java) { Engine.openK2(engine, 1152) }
     }
 
     @Test fun q4NeedsEveryWeightAndNormIncludingMiddleLayers() {

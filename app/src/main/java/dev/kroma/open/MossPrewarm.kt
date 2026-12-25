@@ -127,7 +127,8 @@ internal object MossPrewarm {
                     if (seq.get() != token) return@withoutEvict
                     val plamoRev = revision(File(root, "plamo"))
                     transKey = "$plamoRev|$rawPrompt"
-                    val en = Translator.translate(host, root, rawPrompt) { /* quiet prewarm */ }
+                    val en = Resident.getMossTranslation(plamoRev, rawPrompt)
+                        ?: Translator.translate(host, root, rawPrompt) { /* quiet prewarm */ }
                     if (seq.get() != token) return@withoutEvict
                     if (en != null) {
                         actualPrompt = en
@@ -138,19 +139,22 @@ internal object MossPrewarm {
                 val ids = MossText.ids(tokDir, actualPrompt)
                 val qteKey = MossText.qteCacheKey(qteDir, ids, fastQte)
                 val refKey = MossText.refineCacheKey(engDir, qteKey)
-                if (Resident.hasMossTextFeature(qteKey) && Resident.hasMossTextFeature(refKey)) {
-                    return@withoutEvict
+                // A queued prompt may already have hidden states from a batch. Only refine those states.
+                val hidFeat = Resident.cachedMossTextFeature(qteKey) ?: run {
+                    val allowPrefix = Kxxy.mossQtePrefix(host.prefs)
+                    val prefix = if (allowPrefix && !translate) MossText.prefixTokenCount(tokDir, host.fixedPrompt("moss")) else 0
+                    val encoded = MossText.hiddenDetailed(qteDir, ids, { Logs.add("  prewarm: $it") },
+                        fastQte = fastQte, prefixHint = prefix, allowPrefixCache = allowPrefix, source = "prewarm")
+                    Features(encoded.hidden, encoded.tokens, textInfo = encoded.info)
                 }
-                val (hidden, count) = MossText.hidden(qteDir, ids, { Logs.add("  prewarm: $it") }, fastQte = fastQte)
                 if (seq.get() != token) return@withoutEvict
-                val hidFeat = Features(hidden, count)
-                var refFeat: Features? = null
-                runCatching {
+                val refFeat = Resident.cachedMossTextFeature(refKey) ?: runCatching {
                     MossGen(engDir) { /* quiet */ }.use { g ->
-                        val refined = g.refine(hidden, count, 32, 32)
-                        if (seq.get() == token) refFeat = Features(refined, count)
+                        g.useQteRefine = Kxxy.mossQteRefine(host.prefs)
+                        g.useQteRefineCache = Kxxy.mossQteRefineCache(host.prefs)
+                        Features(g.refine(hidFeat.data, hidFeat.tokens, 32, 32), hidFeat.tokens)
                     }
-                }
+                }.getOrNull()
                 if (seq.get() != token) return@withoutEvict
                 Resident.putMossPrewarm(
                     appCtx, opts, qteKey, hidFeat,
@@ -159,7 +163,7 @@ internal object MossPrewarm {
                     transKey = transKey,
                     trans = transPair
                 )
-                Logs.add("moss prewarm: ready (${count} tokens, ${SystemClock.elapsedRealtime() - started} ms)")
+                Logs.add("moss prewarm: ready (${hidFeat.tokens} tokens, ${SystemClock.elapsedRealtime() - started} ms)")
             }
         } catch (_: Throwable) {
             // Prewarm is best-effort and must never disturb the user or fail generation.

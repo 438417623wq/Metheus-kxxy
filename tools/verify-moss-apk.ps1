@@ -34,7 +34,7 @@ try {
     $signer = Get-MossSigner $Apk
     if ($signer -ne (Get-MossSigner $Stable)) { throw 'Signing certificate mismatch' }
     $meta = & "$BuildTools/aapt2.exe" dump badging $Apk
-    if ($LASTEXITCODE -or $meta[0] -notlike "package: name='dev.kroma.open.kxxy' versionCode='1903' versionName='0.19.3'*" -or
+    if ($LASTEXITCODE -or $meta[0] -notlike "package: name='dev.kroma.open.kxxy' versionCode='1906' versionName='0.19.6'*" -or
         $meta -contains 'application-debuggable' -or $meta -notcontains "native-code: 'arm64-v8a'") { throw 'Wrong package, build type, version or ABI' }
     & "$BuildTools/zipalign.exe" -c -P 16 4 $Apk
     if ($LASTEXITCODE) { throw 'APK alignment failed' }
@@ -54,5 +54,5 @@ try {
     }
     Write-Output "Signer SHA256 $signer"
     Write-Output ("APK SHA256 " + (Get-FileHash -LiteralPath $Apk).Hash)
-    Write-Output 'PASS dev.kroma.open.kxxy release 0.19.3 (1903) arm64-v8a'
+    Write-Output 'PASS dev.kroma.open.kxxy release 0.19.6 (1906) arm64-v8a'
 } finally { Pop-Location }

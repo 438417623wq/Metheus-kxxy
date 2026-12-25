@@ -530,7 +530,7 @@
     <string name="kxxy_moss_teacache_hint">6 步及以上采样（如 Turbo 8 步）自动跳过变化极小的中间步并复用速度场，8 步可省约 2 步耗时；4 步模式自动不生效以保画质。</string>
     <string name="kxxy_moss_coarse_step">首步低分渐进构图（768+）</string>
     <string name="kxxy_moss_coarse_step_hint">4 步及以上且关闭 CFG 时，先按对应 704 档分辨率预测首步，再恢复目标分辨率继续采样。默认关闭。</string>
-    <string name="kxxy_moss_core_hint">实验：复用 42 层权重。需模型常驻，限 SM8850、Q4、512×512。切换后首张预热。</string>
+    <string name="kxxy_moss_core_hint">复用 42 层权重。需要 SM8850 和模型常驻。直接加载 W5A8 成品模型还需开启 v81 融合内核，关闭额外 LoRA。</string>
     <string name="kxxy_moss_preencode">提示词预加速</string>
     <string name="kxxy_moss_preencode_hint">停笔后提前处理提示词。需模型常驻和提示词缓存。</string>
     <string name="kxxy_moss_turbo_ui">极速出图</string>
@@ -586,4 +586,26 @@
     <string name="details_encode">编码</string>
     <string name="details_total">总时长</string>
     <string name="details_zoom">放大</string>
+    <string name="details_positive_prompt">正向提示词</string>
+    <string name="details_negative_prompt">负向提示词</string>
+    <string name="details_text_cache">文本结果缓存</string>
+    <string name="details_cache_hit">命中</string>
+    <string name="details_cache_miss">未命中</string>
+    <string name="details_source_prewarm">预热编码</string>
+    <string name="details_source_batch">批量编码</string>
+    <string name="details_source_direct">即时编码</string>
+    <string name="details_source_session">进程内复用</string>
+    <string name="details_source_unknown">未知</string>
+    <string name="details_encoder">文本编码器</string>
+    <string name="details_encoder_qte">QTE 加速</string>
+    <string name="details_encoder_engine">标准引擎</string>
+    <string name="details_encoder_fallback">引擎回退</string>
+    <string name="details_origin_encode">原始编码 %1$s</string>
+    <string name="details_batch_size">%1$d 条提示词</string>
+    <string name="details_prefix_batch">本次批量编码未使用前缀缓存。</string>
+    <string name="details_prefix_off">前缀缓存关闭</string>
+    <string name="details_prefix_hit">前缀缓存命中 · 复用 %1$d 个 token</string>
+    <string name="details_prefix_saved">已保存前缀 · %1$d 个 token</string>
+    <string name="details_prefix_miss">前缀缓存已开启 · 本次未命中</string>
+    <string name="details_qte_layers">常驻层 %1$d · 权重命中 %2$d 层 · 读取 %3$.1f MiB · 等待 %4$.1f ms</string>
 </resources>

@@ -86,4 +86,33 @@ class TavernQueueTest {
         assertEquals(4, t.steps); assertEquals("moss", t.model); assertEquals(listOf("a" to 80), t.loras)
         assertEquals(768, t.snapshot().getInt("width")); assertEquals("42", t.snapshot().getString("seed"))
     }
+    @Test fun batchSubmitMakesAllQueuedPromptsVisibleToFirstJobAndFiltersByModel() {
+        var peekedAll: List<String> = emptyList()
+        var peekedMoss: List<String> = emptyList()
+        val done = CountDownLatch(3)
+        lateinit var queue: TavernQueue
+        queue = TavernQueue { t ->
+            if (t.id == "b1") {
+                peekedAll = queue.peekQueued(3)
+                peekedMoss = queue.peekQueued(3, "moss")
+            }
+            t.finish(File(t.id), null, 1, 512, 512); done.countDown()
+        }
+        val batch = queue.submitBatch(listOf(
+            TavernSubmit("b1", "first", model = "moss"),
+            TavernSubmit("b2", "second", model = "moss"),
+            TavernSubmit("b3", "third", model = "krea")
+        ))!!
+        assertEquals(3, batch.first.size)
+        assertEquals(setOf("b1", "b2", "b3"), batch.second)
+        done.expect()
+        assertEquals(listOf("second", "third"), peekedAll)
+        assertEquals(listOf("second"), peekedMoss)
+        // Conflicting prompt on an existing id rejects the entire batch atomically.
+        assertNull(queue.submitBatch(listOf(
+            TavernSubmit("b1", "conflict"),
+            TavernSubmit("b4", "never_added")
+        )))
+        assertNull(queue.find("b4"))
+    }
 }

@@ -14,7 +14,7 @@ APK = ROOT / 'Metheus-kxxy-0.19.3-moss-v81-test.apk'
 APK2 = ROOT / 'Metheus-kxxy-0.19.3-moss-v81-test2.apk'
 APK3 = ROOT / 'Metheus-kxxy-0.19.3-moss-v81-test3-plus.apk'
 TRIAL_TIME = {2: 16, 3: 17, 4: 30, 5: 34, 6: 35}
-WIDTH = dict(START=8, CONFIG=6, TEXT=2, REFINE=2, CORE=8, ENCODE=13, STEP=33, DIT=1, DONE=4, ERROR=1)
+WIDTH = dict(START=8, CONFIG=6, TEXT=2, REFINE=2, CORE=8, ENCODE=16, STEP=33, BACKBONE=1, DIT=1, DONE=4, ERROR=1)
 CODE = {0: 'OK', -701: 'mapping', -702: 'reply', -703: 'nonfinite', -704: 'different',
         -705: 'allocation', -706: 'shape', -707: 'no gain', -708: 'layout/RAM', -709: 'core open'}
 
@@ -132,9 +132,13 @@ class Picture:
     def hot_mode(self, *, fixed=True):
         # Exclude initial loading, self-comparison, replays, retries and non-core runs.
         if (not self.complete or 'CORE' in self.events or self.start[0] != 1 or
-                (fixed and self.start[3] != 1) or self.start[4] != 4 or self.start[6:] != [1, 1] or self.dit <= 0):
+                (fixed and self.start[3] != 1) or self.start[4] != 4 or self.start[6] != 1 or self.dit <= 0):
             return None
-        if any(e[1] for e in self.encodes) or self.start[2] not in (4, 8):
+        # Older logs only identified a single unit-strength adapter. Their zero
+        # could also mean multiple adapters, or another strength or backbone.
+        if self.start[7] != 1 and not (self.start[7] == 0 and self.events.get('BACKBONE') == [4]):
+            return None
+        if any(e[1] for e in self.encodes) or self.start[2] not in (4, 5, 8):
             return None
         width = len(self.steps[0])
         if (self.rows is None or
@@ -196,14 +200,18 @@ def describe(runs):
     for i, run in enumerate(runs, 1):
         st, events = run.start, run.events
         mode = run.hot_mode()
-        print(f'#{i} core={st[0]} v81={st[1]} Q{st[2]} fixed={st[3]} resident={st[6]} adapter={st[7]} hot={mode}')
+        fmt = {4: 'Q4', 5: 'W5A8', 8: 'Q8'}.get(st[2], f'Q{st[2]}')
+        backbone = {4: 'Q4', 5: 'W5A8', 8: 'INT8'}.get(events.get('BACKBONE', [0])[0], 'unknown')
+        print(f'#{i} core={st[0]} v81={st[1]} qte={fmt} backbone={backbone} fixed={st[3]} resident={st[6]} adapter={st[7]} hot={mode}')
         if 'CORE' in events:
             print('  resident,rank,mapped,map_error,mode,status,avail_mb,keep', *events['CORE'])
         if 'CONFIG' in events:
             print('  matches seed/sampler/schedule/shift/cfg/size', *events['CONFIG'])
         for e in run.encodes:
-            print(f'  Q{e[0]} status={e[1]} open={e[2]} total={e[9]/1000:.2f} wait={e[4]/1000:.2f} '
-                  f'rpc={e[5]/1000:.2f} gdn={e[6]/1000:.2f} attn={e[7]/1000:.2f} hits={e[12]}')
+            qfmt = {4: 'Q4', 5: 'W5A8', 8: 'Q8'}.get(e[0], f'Q{e[0]}')
+            print(f'  {qfmt} status={e[1]} open={e[2]} total={e[9]/1000:.2f} wait={e[4]/1000:.2f} '
+                  f'rpc={e[5]/1000:.2f} gdn={e[6]/1000:.2f} attn={e[7]/1000:.2f} hits={e[12]} '
+                  f'prefix_hit={e[13]} prefix_tokens={e[14]} prefix_saved={e[15]}')
         if not run.complete:
             print('  INCOMPLETE', len(run.steps), 'steps, error', events.get('ERROR'))
             continue
@@ -247,17 +255,21 @@ def describe(runs):
         mode = r.hot_mode(fixed=False)
         if mode is None:
             continue
-        key = (len(r.steps[0]), r.rows, r.start[2], r.start[5], mode, r.steps[0][6], r.steps[0][4])
+        key = (len(r.steps[0]), r.rows, r.start[2], r.start[5], r.start[7], r.events.get('BACKBONE', [0])[0],
+               mode, r.steps[0][6], r.steps[0][4])
         groups.setdefault(key, []).append(r)
-    for (_, rows, q, turbo, mode, batches, mapped), group in groups.items():
+    for (_, rows, q, turbo, adapter, backbone, mode, batches, mapped), group in groups.items():
         dits = [r.dit for r in group]
-        print(f'Warm observations Q{q} rows={rows} turbo={turbo} mode={mode} batches={batches} mapped={mapped} '
+        print(f'Warm observations qte={q} backbone={backbone} adapter={adapter} rows={rows} turbo={turbo} mode={mode} batches={batches} mapped={mapped} '
               f'n={len(group)} fixed={sum(r.start[3] for r in group)} '
               f'DiT range={min(dits)}..{max(dits)} median={statistics.median(dits):g} '
               f'total median={statistics.median(r.events["DONE"][3] for r in group):g} ms')
     hot = [r for r in runs if r.hot_mode() is not None]
-    for config in sorted({(r.start[2], r.start[5], r.rows, len(r.steps[0])) for r in hot}):
-        group = [r for r in hot if (r.start[2], r.start[5], r.rows, len(r.steps[0])) == config]
+    def comparison_key(r):
+        return r.start[2], r.start[5], r.start[7], r.events.get('BACKBONE', [0])[0], r.rows, len(r.steps[0])
+
+    for config in sorted({comparison_key(r) for r in hot}):
+        group = [r for r in hot if comparison_key(r) == config]
         controls = [r for r in group if r.hot_mode() == 0]
         for mode in TRIAL_TIME:
             candidates = [r for r in group if r.hot_mode() == mode]
@@ -270,7 +282,7 @@ def describe(runs):
                 print('Insufficient data: need at least two hot samples on each path.')
                 continue
             a, b = (statistics.median(r.dit for r in group_) for group_ in (controls, candidates))
-            print(f'Q{config[0]} turbo={config[1]} mode={mode} n={len(controls)}/{len(candidates)} '
+            print(f'qte={config[0]} turbo={config[1]} adapter={config[2]} backbone={config[3]} mode={mode} n={len(controls)}/{len(candidates)} '
                   f'hot DiT median {a:g} -> {b:g} ms (time change {(b-a)/a:+.2%}). Latent checksums agree.')
 
 

@@ -27,6 +27,27 @@ class ResidentTest {
     private val key = DrawingKey("k2", "engine", 1024, 0, 0, null, "run", false)
     private fun prompt(s: String) = PromptKey("moss", s, "", 512, 512, emptyList(), emptyList(), false)
 
+    @Test fun onlyDynamicCoreCanShareTheShortAndLongPromptSlots() {
+        val slot = EngineSlot()
+        val short = key.copy(kind = "moss-v81", rows = 1152)
+        val long = short.copy(rows = 1280)
+        val fallback = Engine.K2(0, retryAtMb = 4608L)
+        slot.take(short) { fallback }
+        slot.giveBack(fallback, true)
+        assertFalse(slot.dropRecoveredFallback(short) { 4607L })
+        val core = Engine.K2(0, MossCore.OpenResult(MossCore.Session(0)))
+        assertTrue(core.decoderEligible)
+        assertSame(core, slot.take(long) { core })
+        slot.giveBack(core, true)
+        assertSame(core, slot.take(short) { error("unexpected reload") })
+        slot.giveBack(core, true)
+        assertNull(slot.take(long.copy(rows = 1536)) { null })
+        slot.take(short) { fallback }
+        slot.giveBack(fallback, true)
+        assertTrue(slot.dropRecoveredFallback(short) { 4608L })
+        assertFalse(slot.ready)
+    }
+
     @Test fun onlyIdleHandlesMayBeEvicted() {
         val slot = EngineSlot(); val h = Handle()
         assertSame(h, slot.take(key) { h }); assertFalse(slot.reused)
@@ -122,6 +143,40 @@ class ResidentIntegrationTest {
         }
     }
 
+    @Test fun mossPresetSwitchesBetweenMergedThreeStepFourStepAndBundle() {
+        val previous = Advanced.defaultsOf
+        val previousModel = Advanced.custom("moss")
+        val previousMode = Advanced.on
+        try {
+            Advanced.on = true
+            Advanced.defaultsOf = { Custom.defaults(root, it) }
+            for ((name, sampler, schedule, count) in listOf(
+                listOf("merged4", "uni_pc", "normal", "4"),
+                listOf("merged3", "euler", "simple", "3")
+            )) {
+                val folder = Custom.root(root).resolve(name)
+                folder.resolve("engine").mkdirs()
+                folder.resolve("kind.txt").writeText("moss")
+                folder.resolve("defaults.txt").writeText("sampler=$sampler\nscheduler=$schedule\nshift=5.0\ncfg=1.0\nsteps=$count\n")
+                Advanced.setCustom("moss", name)
+                assertEquals(folder.resolve("engine"), Custom.engineDir(root, "moss"))
+                assertEquals(count.toInt(), Advanced.mossDefaults(name).steps)
+                val tune = Advanced.tuning("moss")
+                assertEquals(sampler, tune.sampler)
+                assertEquals(schedule, tune.scheduler)
+                assertEquals(5.0, tune.shift, 0.0)
+                assertFalse(tune.usesCfg)
+            }
+            Advanced.setCustom("moss", "")
+            assertEquals(8, Advanced.mossDefaults("").steps)
+            assertEquals("turbo8", Advanced.tuning("moss").sampler)
+        } finally {
+            Advanced.defaultsOf = previous
+            Advanced.setCustom("moss", previousModel)
+            Advanced.on = previousMode
+        }
+    }
+
     @Test fun mossAccelerationFollowsMasterAndRemembersItsOwnSwitch() {
         val panel = host.kxxySettings(View(host)) {}
         val fast = panel.all().filterIsInstance<Switch>().single { it.text == "MOSS 加速" }
@@ -196,6 +251,24 @@ class ResidentIntegrationTest {
         cache.performClick(); assertFalse(ResidentOptions.read(host.prefs).cache)
         master.performClick(); assertFalse(ResidentOptions.read(host.prefs).enabled)
         assertFalse(host.kxxy().fixed)
+    }
+    @Test fun pictureDetailsShowRealMossPromptCacheAndQteStats() {
+        val text = org.json.JSONObject()
+            .put("cache_hit", true).put("tokens", 76).put("format", "W5A8")
+            .put("backend", "qte").put("source", "prewarm").put("encode_ms", 1840)
+            .put("batch_size", 1).put("prefix_enabled", true)
+            .put("qte", org.json.JSONObject().put("wait_us", 32000).put("total_us", 1840000)
+                .put("resident_layers", 28).put("bytes_read", 12582912).put("weight_cache_hits", 27)
+                .put("prefix_hit", true).put("prefix_used_tokens", 19).put("prefix_saved_tokens", 0))
+        val meta = org.json.JSONObject().put("model", "MOSS")
+            .put("gen", org.json.JSONObject().put("moss_text", text)).toString()
+        val shown = pictureDetails(meta).text.toString()
+        assertTrue(shown.contains("命中"))
+        assertTrue(shown.contains("预热编码"))
+        assertTrue(shown.contains("W5A8"))
+        assertTrue(shown.contains("前缀缓存命中"))
+        assertTrue(shown.contains("19"))
+        assertTrue(shown.contains("权重命中 27 层"))
     }
     @Test fun reuseAcrossRunsAndChangedPrompt() = worker {
         begin(); val h = take() as Handle
@@ -307,6 +380,7 @@ class ResidentIntegrationTest {
         assertEquals(0, h.closes)
         Resident.putMossPrewarm(host, ResidentOptions(true, true, 10), "qte|v1|4,5", Features(floatArrayOf(11f), 2))
         assertTrue(Resident.hasMossTextFeature("qte|v1|4,5"))
+        assertEquals(11f, Resident.cachedMossTextFeature("qte|v1|4,5")!!.data.single())
         Resident.mossModeChanged()
         // Wait for queued mossModeChanged task on next worker round.
     }

@@ -103,6 +103,53 @@ internal fun pictureDetails(meta: String?): PictureDetails {
         val total = g.optDouble("seconds").takeIf { it.isFinite() && it >= 0 }?.let { tr(R.string.details_total) + " " + seconds(it) }
         val prefix = if (stages.isEmpty()) "" else tr(R.string.details_stages) + "  "
         line(prefix + (stages + listOfNotNull(total)).joinToString(" · "))
+        fun textInfo(key: String, label: String) {
+            val item = g.optJSONObject(key) ?: return
+            val cache = if (item.optBoolean("cache_hit")) tr(R.string.details_cache_hit) else tr(R.string.details_cache_miss)
+            val source = when (item.optString("source")) {
+                "prewarm" -> tr(R.string.details_source_prewarm)
+                "batch" -> tr(R.string.details_source_batch)
+                "direct" -> tr(R.string.details_source_direct)
+                "session" -> tr(R.string.details_source_session)
+                else -> tr(R.string.details_source_unknown)
+            }
+            line("$label: ${tr(R.string.details_text_cache)} $cache · ${tr(R.string.details_source)} $source")
+            val backend = when (item.optString("backend")) {
+                "qte" -> tr(R.string.details_encoder_qte)
+                "engine_fallback" -> tr(R.string.details_encoder_fallback)
+                "engine" -> tr(R.string.details_encoder_engine)
+                else -> null
+            }
+            val format = item.optString("format").takeIf { it.isNotBlank() }
+            val ms = item.optLong("encode_ms", -1).takeIf { it >= 0 }
+            val batch = item.optInt("batch_size", 1).takeIf { it > 1 }
+            if (backend != null || format != null || ms != null) {
+                val parts = buildList {
+                    backend?.let(::add); format?.let(::add)
+                    ms?.let { add(tr(R.string.details_origin_encode).format(seconds(it / 1000.0))) }
+                    batch?.let { add(tr(R.string.details_batch_size).format(it)) }
+                }
+                line(tr(R.string.details_encoder) + "  " + parts.joinToString(" · "))
+            }
+            val q = item.optJSONObject("qte") ?: return
+            if (item.optString("source") == "batch") {
+                line(tr(R.string.details_prefix_batch))
+            } else if (!item.optBoolean("prefix_enabled")) {
+                line(tr(R.string.details_prefix_off))
+            } else if (q.optBoolean("prefix_hit")) {
+                line(tr(R.string.details_prefix_hit).format(q.optInt("prefix_used_tokens")))
+            } else if (q.optInt("prefix_saved_tokens") > 0) {
+                line(tr(R.string.details_prefix_saved).format(q.optInt("prefix_saved_tokens")))
+            } else {
+                line(tr(R.string.details_prefix_miss))
+            }
+            line(tr(R.string.details_qte_layers).format(
+                q.optInt("resident_layers"), q.optInt("weight_cache_hits"),
+                q.optLong("bytes_read") / (1024.0 * 1024.0), q.optLong("wait_us") / 1000.0
+            ))
+        }
+        textInfo("moss_text", tr(R.string.details_positive_prompt))
+        textInfo("moss_negative_text", tr(R.string.details_negative_prompt))
         val a = g.optDouble("battery_start_c"); val b = g.optDouble("battery_end_c"); val avg = g.optDouble("battery_avg_c")
         if (a.isFinite() && b.isFinite() && avg.isFinite()) line(tr(R.string.info_battery).format(a, b, b-a, avg))
     }

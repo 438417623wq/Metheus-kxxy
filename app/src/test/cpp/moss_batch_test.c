@@ -3,6 +3,9 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+static char mismatch_log[512];
+#define MOSS_TRACE_MISMATCH
+#define MOSS_DIFF_LOG(...) snprintf(mismatch_log, sizeof(mismatch_log), __VA_ARGS__)
 #include "../../main/cpp/moss_batch.h"
 #ifdef NDEBUG
 #error Test with -UNDEBUG so assertions always run
@@ -78,12 +81,37 @@ int remote_handle64_invoke(remote_handle64 handle, uint32_t sc, remote_arg *a) {
     if (fault == 13 && c.tune == 4) c.x[active_words - 1] = 1;
     if (fault == 14 && c.tune == 4) cancel = 1;
     if (fault == 15 && c.tune == 5) c.x[active_words - 1] = 0x5c00; /* huge error >1.5% */
+    if (fault == 16 && n == 1) c.x[13] = (uint16_t)count;
+    if (fault == 17 && n == 1) c.x[13] = 0x7e01;
     return 0;
 }
 
 static moss_batch trial(void) {
     moss_batch b = {.mode=V81_CHECK, .limit=42, .rows=test_rows, .handle=987, .params=params, .shadow=shadow, .input=snapshot};
     return b;
+}
+static void test_cached_modes(void) {
+    moss_batch b = trial();
+    for (int mode = V81_BATCH; mode <= V81_PIPE; ++mode) assert(moss_cached_mode(&b, mode, 0) == mode);
+    assert(!moss_cached_mode(&b, V81_CREW, 0));
+    assert(!moss_cached_mode(&b, V81_DMA, 0));
+    b.extended = 1;
+    assert(moss_cached_mode(&b, V81_DMA, 0) == V81_DMA);
+    assert(!moss_cached_mode(&b, V81_FAST, 0));
+    assert(moss_preferred_mode(&b, 0) == V81_CREW);
+    b.has_fast = 1;
+    assert(moss_preferred_mode(&b, 0) == V81_FAST);
+    assert(!moss_preferred_mode(&b, 1));
+    for (int mode = V81_CHECK; mode <= V81_FAST + 1; ++mode) {
+        b.limit = 42;
+        assert(moss_cached_mode(&b, mode, 0) == (mode >= V81_BATCH && mode <= V81_FAST ? mode : 0));
+        assert(!moss_cached_mode(&b, mode, 1));
+        b.limit = 36;
+        assert(!moss_cached_mode(&b, mode, 0));
+    }
+    b.limit = 42;
+    b.handle = 0;
+    assert(!moss_cached_mode(&b, V81_CREW, 0));
 }
 static void test_power_protocol(void) {
     _Alignas(4) uint32_t hdr[2] = { MOSS_POWER_IDLE, 0 };
@@ -121,6 +149,39 @@ static void collect(moss_batch *b, int layer) {
         if (b->paired) b->paired_ref_us += 32;
         else b->ref_us += 32;
     }
+}
+static void test_mismatch_trace(void) {
+    // The same column in rows 34 (valid) and 35 (padding) occupies adjacent words.
+    const size_t pos = 32 * MOSS_WIDTH + 1024 + 2 * 32 + 2;
+    ref[pos] = 0x3c00; shadow[pos] = 0x4000; shadow[pos + 1] = 0x8000;
+    moss_diff d = moss_measure_diff(shadow, ref, 64 * MOSS_WIDTH, 35);
+    assert(d.first_row == 34 && d.first_col == 33);
+    assert(d.changed == 2 && d.valid_changed == 1 && d.max_abs == 1);
+    assert(fabs(d.relative_l2 - sqrt(1.0 / 1.000001)) < 1e-12);
+    ref[pos] = shadow[pos] = shadow[pos + 1] = 0;
+
+    moss_batch b = trial();
+    b.extended = 1;
+    b.preferred = V81_CREW;
+    collect(&b, 0);
+    assert(!moss_check_group(&b, &cancel, now) && !mismatch_log[0]);
+    collect(&b, MOSS_GROUP);
+    fault = 12; // Corrupt just the last word of the last active tile.
+    assert(moss_check_group(&b, &cancel, now) == V81_DIFFERENT);
+    assert(strstr(mismatch_log, "group=1 mode=5 rows=1152 valid=1091 first_row=1119 first_col=3071 "));
+    assert(strstr(mismatch_log, "changed=1 valid_changed=0 "));
+    assert(b.checked == MOSS_GROUP && b.stage == V81_CREW);
+    b.mode = V81_CREW;
+    b.checked = MOSS_LAYERS;
+    b.audit_left = 3;
+    moss_step_limit(&b, MOSS_LAYERS);
+    collect(&b, 0);
+    assert(moss_check_group(&b, &cancel, now) == V81_DIFFERENT);
+    assert(strstr(mismatch_log, "group=0 mode=5 ") && !b.paired_layers);
+    assert(ref[1120 * MOSS_WIDTH - 1] == 0);
+    ref[0] = 0;
+    fault = count = 0;
+    tick = 0;
 }
 static void test_mapping(void) {
     assert(!moss_map_mask(-1, 1) && !moss_map_mask(43, 1));
@@ -303,6 +364,8 @@ static void verify_layout(void) {
     }
 }
 int main(void) {
+    test_mismatch_trace();
+    test_cached_modes();
     test_power_protocol();
     test_mapping();
     for (int rows = -1; rows < 4700; ++rows) {

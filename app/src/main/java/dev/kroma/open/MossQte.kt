@@ -2,6 +2,19 @@ package dev.kroma.open
 
 import java.io.File
 
+internal data class QteEncodeStats(
+    val waitMicros: Long,
+    val totalMicros: Long,
+    val residentLayers: Int,
+    val bytesRead: Long,
+    val weightCacheHits: Int,
+    val prefixHit: Boolean,
+    val prefixUsedTokens: Int,
+    val prefixSavedTokens: Int
+)
+internal data class QteEncoding(val hidden: FloatArray, val stats: QteEncodeStats)
+internal data class QteBatchEncoding(val hidden: List<FloatArray>, val stats: QteEncodeStats)
+
 /**
  * Standalone native QTE (Qwen3.5-9B) accelerator (libmossqte.so).
  * Keeps a reusable DSP session, persistent worker threads, preloaded .f32 norms,
@@ -11,21 +24,21 @@ import java.io.File
  * Always falls back cleanly to stock Engine paths on any error.
  */
 internal object MossQte {
-    private var loaded = false
+    @Volatile private var loaded = false
     private var unavailable = false
-    private var stopping = false
-    private var prewarmStopping = false
+    @Volatile private var stopping = false
+    @Volatile private var prewarmStopping = false
     private var handle = 0L
     @Volatile private var ecoPower = false
     private var sessionKey = ""
     private var lastIds: IntArray? = null
 
-    @Synchronized fun abort(on: Boolean) {
+    fun abort(on: Boolean) {
         stopping = on
         if (loaded) runCatching { cancel(on, false) }
     }
 
-    @Synchronized fun abortPrewarm(on: Boolean) {
+    fun abortPrewarm(on: Boolean) {
         prewarmStopping = on
         if (loaded) runCatching { cancel(on, true) }
     }
@@ -50,6 +63,22 @@ internal object MossQte {
 
     @Synchronized fun trimResident() {
         if (handle != 0L) runCatching { trim(handle) }
+    }
+
+    @Synchronized fun reclaimForDrawing(shortfallMb: Long) {
+        if (handle == 0L || shortfallMb <= 0) return
+        try {
+            reclaimNative(handle, shortfallMb shl 20)
+        } catch (_: UnsatisfiedLinkError) {
+            trimResident()
+        }
+    }
+
+    @Synchronized fun releaseIdleBuffers(shortfallMb: Long): Boolean {
+        if (handle == 0L || shortfallMb <= 0) return false
+        return try {
+            releaseBuffersNative(handle, shortfallMb shl 20)
+        } catch (_: UnsatisfiedLinkError) { false }
     }
 
     /** Release QTE's static DSP VA mappings (~286 MiB) before DiT while keeping host RAM cache intact. */
@@ -190,7 +219,7 @@ internal object MossQte {
         return h to (availMb to openMs)
     }
 
-    fun encode(qteDir: File, ids: IntArray, log: (String) -> Unit, prefixHint: Int = 0, allowPrefixCache: Boolean = true): FloatArray? {
+    @Synchronized fun encodeDetailed(qteDir: File, ids: IntArray, log: (String) -> Unit, prefixHint: Int = 0, allowPrefixCache: Boolean = true): QteEncoding? {
         if (ids.isEmpty() || !File(qteDir, "qte_l0.w").isFile) return null
         val (h, meta) = acquireHandle(qteDir, log) ?: return null
         val (availMb, openMs) = meta
@@ -208,10 +237,10 @@ internal object MossQte {
         }
 
         val out = FloatArray(ids.size * 4096)
-        val stats = LongArray(10)
+        val stats = LongArray(13)
         setEcoPower(MossCore.ecoPowerEnabled())
         val err = encodeNative(h, ids, effectiveHint, out, stats, availMb)
-        MossPerf.record(MossPerf.Event.ENCODE, if (qteDir.name == "qte_q4") 4 else 8, err.toLong(), openMs, *stats)
+        MossPerf.record(MossPerf.Event.ENCODE, formatCode(qteDir).toLong(), err.toLong(), openMs, *stats)
         if (err == -99) throw InterruptedException("qte aborted")
         if (err != 0) {
             log("moss qte: encode failed ($err), closing session and falling back to stock")
@@ -222,13 +251,17 @@ internal object MossQte {
             "moss qte: open=${openMs}ms emb=${stats[0] / 1000}ms wait=${stats[1] / 1000}ms " +
                 "rpc=${stats[2] / 1000}ms gdn=${stats[3] / 1000}ms attn=${stats[4] / 1000}ms " +
                 "cpu=${stats[5] / 1000}ms total=${stats[6] / 1000}ms " +
-                "res=${stats[7]} hits=${stats[9]} read_mb=${stats[8] shr 20}"
+                "res=${stats[7]} hits=${stats[9]} read_mb=${stats[8] shr 20} " +
+                "prefix_hit=${stats[10] != 0L} prefix_tokens=${stats[11]} prefix_saved=${stats[12]}"
         )
-        return out
+        return QteEncoding(out, stats.toQteStats())
     }
 
+    fun encode(qteDir: File, ids: IntArray, log: (String) -> Unit, prefixHint: Int = 0, allowPrefixCache: Boolean = true): FloatArray? =
+        encodeDetailed(qteDir, ids, log, prefixHint, allowPrefixCache)?.hidden
+
     /** Encode multiple prompts in one QTE weight pass (amortizes 3.89 GB weight stream). */
-    fun encodeBatch(qteDir: File, idList: List<IntArray>, log: (String) -> Unit): List<FloatArray>? {
+    @Synchronized fun encodeBatchDetailed(qteDir: File, idList: List<IntArray>, log: (String) -> Unit): QteBatchEncoding? {
         if (idList.size < 2 || idList.size > 8 || idList.any { it.isEmpty() }) return null
         if (!File(qteDir, "qte_l0.w").isFile) return null
         val (h, meta) = acquireHandle(qteDir, log) ?: return null
@@ -245,7 +278,7 @@ internal object MossQte {
             pos += a.size
         }
         val out = FloatArray(total * 4096)
-        val stats = LongArray(10)
+        val stats = LongArray(13)
         setEcoPower(MossCore.ecoPowerEnabled())
         val err = encodeBatchNative(h, flat, lens, out, stats, availMb)
         if (err == -99) throw InterruptedException("qte batch aborted")
@@ -265,11 +298,32 @@ internal object MossQte {
             result.add(out.copyOfRange(off * 4096, (off + len) * 4096))
             off += len
         }
-        return result
+        MossPerf.record(MossPerf.Event.ENCODE, formatCode(qteDir).toLong(), 0L, openMs, *stats)
+        return QteBatchEncoding(result, stats.toQteStats())
     }
 
+    fun encodeBatch(qteDir: File, idList: List<IntArray>, log: (String) -> Unit): List<FloatArray>? =
+        encodeBatchDetailed(qteDir, idList, log)?.hidden
+
+    private fun formatCode(qteDir: File) = when (qteDir.name) {
+        "qte_q4" -> 4
+        "qte_w5a8" -> 5
+        else -> 8
+    }
+
+    private fun LongArray.toQteStats() = QteEncodeStats(
+        waitMicros = getOrElse(1) { 0L },
+        totalMicros = getOrElse(6) { 0L },
+        residentLayers = getOrElse(7) { 0L }.toInt(),
+        bytesRead = getOrElse(8) { 0L },
+        weightCacheHits = getOrElse(9) { 0L }.toInt(),
+        prefixHit = getOrElse(10) { 0L } != 0L,
+        prefixUsedTokens = getOrElse(11) { 0L }.toInt(),
+        prefixSavedTokens = getOrElse(12) { 0L }.toInt()
+    )
+
     /** Run MOSS text refiner on the persistent QTE DSP session (zero extra DSP open/alloc). */
-    fun refine(
+    @Synchronized fun refine(
         auxFile: File,
         hidden: FloatArray,
         t: Int,
@@ -297,6 +351,8 @@ internal object MossQte {
         woffs: LongArray, boffs: LongArray, noffs: LongArray, ph: FloatArray, allowCache: Boolean, out: FloatArray
     ): Int
     private external fun trim(h: Long)
+    private external fun reclaimNative(h: Long, bytes: Long)
+    private external fun releaseBuffersNative(h: Long, shortfall: Long): Boolean
     private external fun unmapDspNative(h: Long)
     private external fun powerCornerNative(h: Long, corner: Int): Int
     private external fun powerIdleNative(h: Long): Int

@@ -213,7 +213,7 @@ internal fun MainActivity.generate(jobs: List<Job>) {
                 retrySeed = null
                 try {
                     lastSeed = seed; prefs.edit().putLong("last_seed", seed).apply()
-                    val tRun = System.currentTimeMillis(); if (jobs[k].model != "yue") GenStats.start(this@generate)
+                    val tRun = System.currentTimeMillis(); if (model != "yue") GenStats.start(this@generate, moss = model == "moss")
                     Logs.add("gen ${jobs[k].model} ${w}x$h steps $steps seed $seed (${k + 1}/$count) · weights ${weightFmt(jobs[k].model)} · encoder ${encFmt(jobs[k].model)}" +
                         (Advanced.custom(jobs[k].model).takeIf { Custom.isFineTune(root, jobs[k].model) }?.let { " · fine-tune $it" } ?: "")); stepNow = -1; stepsNow = steps; upscaleNote = ""; runJob = jobs[k]
                     if (jobs[k].model == "yue") { if (makeSong(root, prompt, seed, k, count, tRun)) made++; continue }
@@ -227,7 +227,7 @@ internal fun MainActivity.generate(jobs: List<Job>) {
                                 if (size >= 3) break
                             }
                             if (size < 3 && apiTask?.ticket != null) {
-                                for (qp in LocalApi.peekQueuedPrompts(3 - size)) {
+                                for (qp in LocalApi.peekQueuedPrompts(3 - size, "moss")) {
                                     val full = withFixed("moss", qp)
                                     if (full != prompt0) add(full)
                                 }
@@ -581,20 +581,13 @@ internal fun MainActivity.makeMoss(root: File, prompt: String, steps0: Int, seed
     Logs.add("moss: ${if (turbo) turboDir.name + " · " else ""}${tune.sampler}/${tune.scheduler}, shift ${tune.shift}, cfg ${tune.cfg}")
     val pair = turboDir.takeIf { turbo && it.isDirectory }
     Resident.bindPrompt(prompt, tune.negative)
-    val fast = Kxxy.mossFast(prefs)
-    val requested = fast && prefs.getBoolean(Kxxy.MOSS_NATIVE, false)
-    val native = requested && MossBridge.ready
-    Logs.add("moss: native host " + when { native -> "on"; requested -> "fallback"; else -> "off" })
+    val options = MossEngineOptions(prefs, w, h)
+    val fast = options.fast
+    val native = options.native
+    Logs.add("moss: native host " + when { native -> "on"; options.requested -> "fallback"; else -> "off" })
     Logs.add("moss: host fusion " + if (fast) "on" else "off")
-    val x0 = MossGen(eng) { Logs.add(it) }.use { g ->
-        g.fast = fast
-        g.nativeHost = native
-        val fullRes = Kxxy.mossFullRes(prefs)
-        g.fullMoss = native && (fullRes || (w == 512 && h == 512)) && prefs.getBoolean(Kxxy.MOSS_CORE, false)
-        g.fusionV81 = g.fullMoss && prefs.getBoolean(Kxxy.MOSS_V81, false)
-        g.autoBake = Kxxy.mossAutoBake(prefs)
-        g.int8Mode = Kxxy.mossInt8(prefs)
-        g.w4a8Mode = Kxxy.mossW4a8(prefs)
+    val (x0, decoderEligible) = MossGen(eng) { Logs.add(it) }.use { g ->
+        g.engineOptions = options
         g.teaCache = Kxxy.mossTeaCache(prefs)
         MossCore.allowV81Fast = Kxxy.mossV81Fast(prefs)
         MossCore.allowV81Vae = Kxxy.mossV81Vae(prefs)
@@ -602,8 +595,7 @@ internal fun MainActivity.makeMoss(root: File, prompt: String, steps0: Int, seed
         g.useQteRefine = Kxxy.mossQteRefine(prefs)
         g.useQteRefineCache = Kxxy.mossQteRefineCache(prefs)
         g.partialUnmap = Kxxy.mossPartialUnmap(prefs)
-        g.pipelinePrefetch = Kxxy.mossPipeline(prefs)
-        Logs.add("moss core: requested=" + g.fullMoss + " resident=" + Resident.enabled)
+        Logs.add("moss core: requested=" + options.full + " resident=" + Resident.enabled)
         // the turbo's pair first, the user's own after it
         val mine = loras.mapNotNull { (n, p) -> File(root, "lora/moss/$n").takeIf { it.isDirectory }?.let { it to p / 100f } }
         val set = listOfNotNull(pair?.let { it to 1f }) + mine
@@ -631,17 +623,22 @@ internal fun MainActivity.makeMoss(root: File, prompt: String, steps0: Int, seed
         val qteBase = MossQte.resolveDir(b, Kxxy.mossQteQ4(prefs))
         val qte = if (Kxxy.mossQteW5A8(prefs)) MossQte.prepareW5A8(qteBase, b) { Logs.add(it) } ?: qteBase else qteBase
         val fastQte = Kxxy.mossQte(prefs)
+        val qteRevision = revision(qte)
         val benchmark = seed == 12345L && w == 512 && h == 512 && steps == 4 && tune.sampler == "uni_pc" &&
             tune.scheduler == "normal" && tune.cfg == 1.0 && tune.shift == 5.0
-        MossPerf.record(MossPerf.Event.START, if (g.fullMoss) 1 else 0, if (g.fusionV81) 1 else 0,
+        val adapter = when {
+            set.isEmpty() -> 0L
+            set.singleOrNull()?.second == 1f -> 1L
+            else -> -1L
+        }
+        MossPerf.record(MossPerf.Event.START, if (options.full) 1 else 0, if (options.fusion) 1 else 0,
             if (qte.name == "qte_q4") 4 else if (qte.name == "qte_w5a8") 5 else 8, if (benchmark) 1 else 0, steps.toLong(), if (turboUi) 1 else 0,
-            if (Resident.enabled) 1 else 0, if (set.singleOrNull()?.second == 1f) 1 else 0)
+            if (Resident.enabled) 1 else 0, adapter)
         if (BuildConfig.MOSS_BENCH) MossPerf.record(MossPerf.Event.CONFIG,
             if (seed == 12345L) 1 else 0, if (tune.sampler == "uni_pc") 1 else 0,
             if (tune.scheduler == "normal") 1 else 0, if (tune.shift == 5.0) 1 else 0,
             if (tune.cfg == 1.0) 1 else 0, if (w == 512 && h == 512) 1 else 0)
         val encodeStart = GenStats.now()
-        var textCacheHit = true
         val allowQtePrefix = Kxxy.mossQtePrefix(prefs)
         val allowQteBatch = Kxxy.mossQteBatch(prefs)
         val allowPipeline = Kxxy.mossPipeline(prefs)
@@ -653,50 +650,79 @@ internal fun MainActivity.makeMoss(root: File, prompt: String, steps0: Int, seed
             if (!needTr) return raw
             return Resident.getMossTranslation(plamoRev, raw)
         }
-        fun encode(text: String, field: String): Pair<Features, String> {
+        fun encodeBatch(ids: IntArray, cacheKey: String): Features? {
+            if (!allowQteBatch || !Resident.canCacheMossText || upcomingPrompts.isEmpty()) return null
+            val extra = upcomingPrompts.mapNotNull { raw ->
+                val resolved = resolveUpcoming(raw) ?: return@mapNotNull null
+                val eIds = MossText.ids(tok, resolved)
+                val eKey = MossText.qteCacheKey(qteRevision, eIds, fastQte)
+                if (eKey == cacheKey || Resident.hasMossTextFeature(eKey)) null else eKey to eIds
+            }.distinctBy { it.first }.take(3)
+            if (extra.isEmpty()) return null
+            val allIds = listOf(ids) + extra.map { it.second }
+            val batchStart = GenStats.now()
+            val batched = MossQte.encodeBatchDetailed(qte, allIds, Logs::add) ?: return null
+            if (batched.hidden.size != allIds.size) return null
+            val batchInfo = TextEncodeInfo(
+                format = when (qte.name) { "qte_q4" -> "Q4"; "qte_w5a8" -> "W5A8"; else -> "Q8" },
+                backend = "qte",
+                source = "batch",
+                elapsedMs = GenStats.now() - batchStart,
+                batchSize = allIds.size,
+                qte = batched.stats
+            )
+            for ((idx, entry) in extra.withIndex()) {
+                val (key, tokens) = entry
+                Resident.putMossTextFeature(key, Features(batched.hidden[idx + 1], tokens.size, textInfo = batchInfo))
+            }
+            return Features(batched.hidden[0], ids.size, textInfo = batchInfo)
+        }
+        fun encode(text: String, field: String): Triple<Features, String, Boolean> {
             val ids = MossText.ids(tok, text)
-            val cacheKey = MossText.qteCacheKey(qte, ids, fastQte)
+            val cacheKey = MossText.qteCacheKey(qteRevision, ids, fastQte)
+            var computed = false
+            var sessionCacheHit = false
             val feat = Resident.mossTextFeature(cacheKey, field) {
-                textCacheHit = false
-                // When queued prompts are already waiting and translated, batch-encode them in one
-                // QTE weight pass so the 3.89 GB weight stream is amortized across A, B, C.
-                val extra = if (allowQteBatch && field == "moss" && Resident.enabled && upcomingPrompts.isNotEmpty()) {
-                    upcomingPrompts.mapNotNull { raw ->
-                        val resolved = resolveUpcoming(raw) ?: return@mapNotNull null
-                        val eIds = MossText.ids(tok, resolved)
-                        val eKey = MossText.qteCacheKey(qte, eIds, fastQte)
-                        if (eKey == cacheKey || Resident.hasMossTextFeature(eKey)) null else eKey to eIds
-                    }.take(3)
-                } else emptyList()
-                if (extra.isNotEmpty()) {
-                    val allIds = listOf(ids) + extra.map { it.second }
-                    val batched = MossQte.encodeBatch(qte, allIds, Logs::add)
-                    if (batched != null && batched.size == allIds.size) {
-                        for (idx in extra.indices) {
-                            val (eKey, eIds) = extra[idx]
-                            Resident.putMossTextFeature(eKey, Features(batched[idx + 1], eIds.size))
-                        }
-                        return@mossTextFeature Features(batched[0], ids.size)
-                    }
-                }
+                computed = true
                 val limit = if (fast && field == "moss" && Resident.canPrefetch() && !stopRequested)
                     MossFast.budget(availMb()) else 0L
-                val (hidden, tokens) = MossFast.duringEncoding(eng, set.map { it.first }, limit, { stopRequested }) {
-                    MossText.hidden(
+                val baked = if (limit > 0) {
+                    options.cachedBake(eng, MossGen.rows(gh * gw + ids.size), g.loraSet)
+                } else null
+                val adapters = if (baked == null) set.map { it.first } else emptyList()
+                MossFast.duringEncoding(baked ?: eng, adapters, limit, { stopRequested }) {
+                    if (field == "moss") encodeBatch(ids, cacheKey)?.let { return@duringEncoding it }
+                    val encoded = MossText.hiddenDetailed(
                         qte, ids, Logs::add,
                         fastQte = fastQte,
                         prefixHint = if (field == "moss") prefixHint else 0,
-                        allowPrefixCache = allowQtePrefix && field == "moss"
+                        allowPrefixCache = allowQtePrefix && field == "moss",
+                        source = "direct"
                     )
+                    sessionCacheHit = encoded.cacheHit
+                    Features(encoded.hidden, encoded.tokens, textInfo = encoded.info)
                 }
-                Features(hidden, tokens)
             }
-            return feat to cacheKey
+            return Triple(feat, cacheKey, !computed || sessionCacheHit)
         }
-        val (posFeat, posKey) = encode(prompt, "moss")
-        val negPair = if (tune.usesCfg) encode(tune.negative, "moss-negative") else null
+        val (posFeat, posKey, posCacheHit) = encode(prompt, "moss")
+        val negEncoded = if (tune.usesCfg) encode(tune.negative, "moss-negative") else null
+        val negPair = negEncoded?.let { it.first to it.second }
         val hid = posFeat.data; val t = posFeat.tokens
         GenStats.record("encode", encodeStart, t)
+        GenStats.recordText("moss_text", posCacheHit, posFeat.tokens, posFeat.textInfo)
+        negEncoded?.let { GenStats.recordText("moss_negative_text", it.third, it.first.tokens, it.first.textInfo) }
+        fun sourceName(info: TextEncodeInfo?) = info?.source ?: "unknown"
+        fun backendName(info: TextEncodeInfo?) = info?.let { "${it.backend}/${it.format}" } ?: "unknown"
+        Logs.add("moss prompt cache: positive=${if (posCacheHit) "hit" else "miss"} source=${sourceName(posFeat.textInfo)} encoder=${backendName(posFeat.textInfo)}" +
+            (negEncoded?.let { " · negative=${if (it.third) "hit" else "miss"} source=${sourceName(it.first.textInfo)} encoder=${backendName(it.first.textInfo)}" } ?: ""))
+        val textCacheHit = posCacheHit && (negEncoded?.third ?: true)
+        // Repeated draws and already encoded queue entries need no QTE disk reads during the last step.
+        g.pipelinePrefetch = allowPipeline && fastQte && (!textCacheHit || upcomingPrompts.any { raw ->
+            val next = resolveUpcoming(raw) ?: return@any true
+            val key = MossText.qteCacheKey(qteRevision, MossText.ids(tok, next), fastQte)
+            !Resident.hasMossTextFeature(key)
+        })
         MossPerf.record(MossPerf.Event.TEXT, GenStats.now() - encodeStart, if (textCacheHit) 1 else 0)
         // Overlap CPU-only translation of upcoming queued prompts while DSP runs 4-step DiT (~5.2s).
         if (allowPipeline && autoTrans && plamoRev.isNotEmpty() && upcomingPrompts.isNotEmpty() && Resident.enabled) {
@@ -718,14 +744,14 @@ internal fun MainActivity.makeMoss(root: File, prompt: String, steps0: Int, seed
             tune.cfg.toFloat(), { stopRequested }, preview, onStep,
             refineKey = MossText.refineCacheKey(eng, posKey),
             negRefineKey = negPair?.second?.let { MossText.refineCacheKey(eng, it) },
-            coarseStep = Kxxy.mossCoarseStep(prefs))
+            coarseStep = Kxxy.mossCoarseStep(prefs)) to g.decoderEligible
     }
     if (stopRequested) { status(tr(R.string.stopped)); return false }
     // Same-seed comparison of denoised latents, never log the actual tensor.
     if (native && w == 512 && h == 512) Logs.add("moss: latent checksum " + x0.contentHashCode().toUInt().toString(16))
     apiTask?.ticket?.progress("decoding"); status(tr(R.string.decoding))
     val tVae = GenStats.now()
-    val bmp = MossGen.decode(x0, gh, gw, File(b, "vae")).also { GenStats.record("vae", tVae); Logs.add("  vae ${GenStats.now() - tVae}ms") }
+    val bmp = MossGen.decode(x0, gh, gw, File(b, "vae"), decoderEligible).also { GenStats.record("vae", tVae); Logs.add("  vae ${GenStats.now() - tVae}ms") }
     val vaeMs = GenStats.now() - tVae
     val meta = org.json.JSONObject().apply {
         put("model", modelName(chip!!, "moss", weightFmt("moss"))); put("app", BuildConfig.APP_NAME); put("ai_generated", true)
@@ -1166,6 +1192,7 @@ internal fun MainActivity.weightFmt(id: String): String {
     val root = models.root
     // the folder the engine actually runs on (Custom.engineDir: extended mode off -> the bundle, even with a fine-tune still chosen)
     val dir = Custom.engineDir(root, id) ?: File(root, "${id}_bundle/engine")
+    if (id == "moss" && File(dir, "w4a8.txt").isFile) return "W5A8"
     return when (runCatching { File(dir, "format.txt").readText().trim().take(2) }.getOrDefault("")) { "q8" -> "Q8"; "q4" -> "Q4"; "i8" -> "INT8"; else -> "fp16" }
 }
 

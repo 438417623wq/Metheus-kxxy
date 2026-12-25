@@ -134,7 +134,9 @@ object LocalApi {
                 "Draws with the model, LoRAs and steps on ${BuildConfig.APP_NAME}'s screen.\n", "text/plain")
             path.startsWith("/tavern/") -> tavernRoute(method, path, body, out)
             get && path == "/status" -> send(out, 200, JSONObject().put("status", "ok").put("app", BuildConfig.APP_NAME).put("version", BuildConfig.VERSION_NAME)
-                .put("port", port).put("tavern", 2).put("accelerated", act?.prefs?.getBoolean("tavern_acceleration", false) == true).put("activity", act?.apiGo != null).put("busy", act?.running == true).put("generating", act?.running == true).toString())
+                .put("port", port).put("tavern", 3).put("accelerated", act?.prefs?.getBoolean("tavern_acceleration", false) == true)
+                .put("queued", tavern.queuedCount())
+                .put("activity", act?.apiGo != null).put("busy", act?.running == true).put("generating", act?.running == true).toString())
             get && path == "/props" -> send(out, 200, (act?.apiProps?.invoke() ?: JSONObject()).toString())
             // Chat images can include private descriptions in their PNG metadata.
             get && path == "/last.png" -> { val f = act?.lastFile?.takeIf { it.isFile && !it.name.startsWith("chat_") }
@@ -159,7 +161,7 @@ object LocalApi {
         }
     }
 
-    internal fun peekQueuedPrompts(limit: Int = 3): List<String> = tavern.peekQueued(limit)
+    internal fun peekQueuedPrompts(limit: Int = 3, model: String = ""): List<String> = tavern.peekQueued(limit, model)
 
     private val tavern = TavernQueue { ticket ->
         // A manual drawing or export can finish first. Never start two engines.
@@ -203,10 +205,38 @@ object LocalApi {
         }
     }
     private fun tavernRoute(method: String, path: String, body: String, out: OutputStream) {
+        fun fail(code: Int, reason: String) = send(out, code, err(reason))
+        if (method == "POST" && path == "/tavern/batch") {
+            if (!on || act == null) return fail(503, "app unavailable")
+            val arr = runCatching { JSONObject(body).optJSONArray("jobs") }.getOrNull()
+                ?: return fail(400, "invalid jobs")
+            if (arr.length() !in 1..8) return fail(400, "invalid jobs")
+            val items = ArrayList<TavernSubmit>(arr.length())
+            for (i in 0 until arr.length()) {
+                val itemObj = arr.optJSONObject(i) ?: return fail(400, "invalid job")
+                val jid = itemObj.optString("id").trim()
+                if (!TavernTicket.validId.matches(jid)) return fail(400, "invalid job id")
+                val req = parse(itemObj.toString()) ?: return fail(400, "invalid prompt")
+                if (req.prompt.length > 32768) return fail(400, "invalid prompt")
+                items.add(TavernSubmit(jid, req.prompt, req.w, req.h, req.seed, req.steps, req.model, req.loras))
+            }
+            val batch = tavern.submitBatch(items)
+            if (batch == null) {
+                val conflict = items.any { item -> tavern.find(item.id)?.let { it.prompt != item.prompt } == true } ||
+                    items.groupBy { it.id }.values.any { list -> list.map { it.prompt }.distinct().size > 1 }
+                return fail(if (conflict) 409 else 429, if (conflict) "different prompt" else "queue full")
+            }
+            val (jobs, createdIds) = batch
+            val snapshots = JSONArray()
+            for (job in jobs) {
+                if (job.id in createdIds) remember(job)
+                snapshots.put(job.snapshot())
+            }
+            return send(out, 200, JSONObject().put("jobs", snapshots).toString())
+        }
         val pieces = path.removePrefix("/tavern/").split('/')
         val id = pieces.first()
         val action = pieces.getOrNull(1) ?: "status"
-        fun fail(code: Int, reason: String) = send(out, code, err(reason))
         if (!TavernTicket.validId.matches(id)) return fail(400, "invalid job id")
         val obj = runCatching { JSONObject(body) }.getOrNull()
         val post = method == "POST"

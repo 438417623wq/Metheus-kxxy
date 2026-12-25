@@ -42,9 +42,9 @@ internal class EngineSlot {
         private set
     val ready get() = parked != null
     fun dropRecoveredFallback(next: DrawingKey, available: () -> Long): Boolean {
-        if (next != key || (next.kind != "moss-core" && next.kind != "moss-v81") ||
-            (parked as? Engine.K2)?.memoryFallback != true) return false
-        return available() >= MossCore.MIN_AVAILABLE_MB && drop()
+        if (next != key) return false
+        val retryAtMb = (parked as? Engine.K2)?.retryAtMb ?: return false
+        return available() >= retryAtMb && drop()
     }
     fun unmapParked(): Boolean {
         val core = (parked as? Engine.K2)?.core ?: return false
@@ -59,7 +59,13 @@ internal class EngineSlot {
     }
     fun take(next: DrawingKey, open: () -> AutoCloseable?): AutoCloseable? {
         check(borrowed == null)
-        if (next != key) drop()
+        val current = key
+        if (next != current && parked != null) {
+            val canResize = next.kind == "moss-v81" && (parked as? Engine.K2)?.core != null &&
+                current != null && MossCore.reuseRows(current.rows) == MossCore.reuseRows(next.rows) &&
+                current.copy(rows = next.rows) == next
+            if (!canResize) drop()
+        }
         key = next
         reused = ready
         val value = parked ?: open()
@@ -83,7 +89,17 @@ internal class EngineSlot {
 
 internal data class PromptKey(val model: String, val source: String, val negative: String, val width: Int,
                               val height: Int, val adapters: List<Pair<String, Int>>, val files: List<String>, val translate: Boolean)
-internal data class Features(val data: FloatArray, val tokens: Int, val extra: FloatArray? = null) {
+/** Details of the encoder pass that produced a cached MOSS text feature. */
+internal data class TextEncodeInfo(
+    val format: String,
+    val backend: String,
+    val source: String,
+    val elapsedMs: Long,
+    val batchSize: Int = 1,
+    val prefixEnabled: Boolean = false,
+    val qte: QteEncodeStats? = null
+)
+internal data class Features(val data: FloatArray, val tokens: Int, val extra: FloatArray? = null, val textInfo: TextEncodeInfo? = null) {
     val bytes get() = 4L * (data.size + (extra?.size ?: 0))
 }
 internal class PromptGroup {
@@ -147,6 +163,7 @@ internal object Resident {
     fun drawingBudgetMb() = if (enabled) 3300 - reserveMb else 3300
     val enabled get() = options.enabled && !fallback && generation == epoch.get()
     val managesText get() = options.enabled
+    val canCacheMossText get() = enabled && options.cache && Thread.currentThread() === owner
     // Only the owner checks this, before starting any background file reads.
     fun canPrefetch() = Thread.currentThread() === owner && !slot.ready && !fallback &&
         generation == epoch.get() && !memoryLow()
@@ -329,7 +346,7 @@ internal object Resident {
         return result
     }
     fun mossTextFeature(cacheKey: String, field: String, reportText: Boolean = true, compute: () -> Features): Features {
-        if (!enabled || !options.cache || Thread.currentThread() !== owner) return features(field, reportText, compute)
+        if (!canCacheMossText) return features(field, reportText, compute)
         mossTextCache[cacheKey]?.let {
             if (reportText) { status?.invoke(R.string.resident_text_hit); Logs.add("  reused $field (decoupled)") }
             return it
@@ -344,6 +361,8 @@ internal object Resident {
     }
     fun hasMossTextFeature(cacheKey: String): Boolean =
         Thread.currentThread() === owner && mossTextCache.containsKey(cacheKey)
+    fun cachedMossTextFeature(cacheKey: String): Features? =
+        if (canCacheMossText) mossTextCache[cacheKey] else null
     fun putMossTextFeature(cacheKey: String, value: Features) {
         if (Thread.currentThread() !== owner || !enabled || !options.cache || stopped?.invoke() == true) return
         mossTextCache[cacheKey] = value

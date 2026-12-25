@@ -186,13 +186,13 @@ static inline uint8_t moss_w5_opt_mb64(const float *rot64, float iD8) {
 
 /* Quantize and pack groups [g0, g1) of one FP16 weight matrix [K x N] into W5A8 layout.
  * Optionally writes the exact rescaled s8 weights into opt_w_s8 (if non-NULL, size = n) for parity tests. */
-static inline void moss_w5_quant_range(const __fp16 *s16, uint8_t *d8, size_t n, int K_i,
+static inline int moss_w5_quant_range(const __fp16 *s16, uint8_t *d8, size_t n, int K_i,
                                        size_t g0, size_t g1, int8_t *opt_w_s8) {
     const size_t K = (size_t)K_i, nb = K / 32, nsb = nb / 2;
     uint8_t *meta_base = d8 + n / 2 + n / 8;
     float *rot = (float *)malloc(K * sizeof(float));
     int8_t *grp_q5 = (int8_t *)malloc(nb * 2048);
-    if (!rot || !grp_q5) { free(rot); free(grp_q5); return; }
+    if (!rot || !grp_q5) { free(rot); free(grp_q5); return -1; }
 
     for (size_t g = g0; g < g1; g++) {
         uint8_t *mg_b = meta_base + g * nb * 64;
@@ -239,7 +239,7 @@ static inline void moss_w5_quant_range(const __fp16 *s16, uint8_t *d8, size_t n,
                 int p = 17 - (max_mag ? __builtin_clz(max_mag) : 32);
                 if (p < 0) p = 0;
                 const int32_t rnd = (1 << p) >> 1;
-                const int32_t ib = (32768 << p) + rnd - (sum_w << 7);
+                const int32_t ib = (32768 << p) + rnd - sum_w * 128;
                 const float cs_adj = d * (float)(1u << p);
                 const int32_t s_hi = (16 - p) << 10, s_lo = (24 - p) << 10;
                 uint32_t du, cu;
@@ -284,6 +284,7 @@ static inline void moss_w5_quant_range(const __fp16 *s16, uint8_t *d8, size_t n,
 
     free(rot);
     free(grp_q5);
+    return 0;
 }
 
 /* Exact scalar simulation of DSP HVX deq_i5_to_i8_worker (bit-exact unpack + rescale). */

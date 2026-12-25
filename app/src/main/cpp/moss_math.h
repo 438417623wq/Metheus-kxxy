@@ -17,6 +17,9 @@ static inline int moss_bias(float *restrict data, int rows, const float *restric
 
 static inline void moss_head(float *restrict data, int rows, const float *restrict norm,
                              const float *restrict mod) {
+#if defined(__clang__)
+    #pragma clang fp contract(off)
+#endif
     for (int r = 0; r < rows; ++r) {
         float *row = data + r * MOSS_D;
         double sum = 0;

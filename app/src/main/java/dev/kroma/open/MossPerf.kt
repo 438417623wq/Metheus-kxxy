@@ -7,7 +7,7 @@ import java.io.File
  * No free text, prompts, tokens, model names, paths, seeds or images are accepted. */
 internal object MossPerf {
     enum class Event(val fields: Int) {
-        START(8), CONFIG(6), TEXT(2), REFINE(2), CORE(8), ENCODE(13), STEP(40), DIT(1), DONE(4), ERROR(1)
+        START(8), CONFIG(6), TEXT(2), REFINE(2), CORE(8), ENCODE(16), STEP(40), BACKBONE(1), DIT(1), DONE(4), ERROR(1)
     }
     private var file: File? = null
     private const val LIMIT = 64 * 1024L

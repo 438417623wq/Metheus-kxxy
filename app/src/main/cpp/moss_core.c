@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include "kblock.h"
 #include "moss_batch.h"
+#include "moss_math.h"
 #include "moss_w5a8.h"
 #include "moss_vdec_policy.h"
 #include "moss_vlat.h"
@@ -26,7 +27,7 @@ typedef struct {
     jlong engine, aux;
     int mapped, fds[MAP_FD_CAPACITY], map_error;
     uint64_t mapped_mask;
-    int coverage, max_rows, is_w4a8, map_cap;
+    int coverage, max_rows, is_w4a8, map_cap, vae_unmap_required;
     size_t bytes;
     int (*unmap)(int, int, void *, size_t);
     int calls, layers, completed, batches, limit;
@@ -88,18 +89,33 @@ static void save_row_state(core_t *s) {
     rs->fast_us = b->fast_us;
 }
 
-static int valid_cached_mode(const moss_batch *b, int cached_mode, int audit) {
-    if (audit || !b->handle || b->limit != MOSS_LAYERS) return 0;
-    if (cached_mode == V81_FAST && b->has_fast) return V81_FAST;
-    if (cached_mode == V81_CREW && b->extended) return V81_CREW;
-    return 0;
-}
-
 static int ensure_trial_buffers(moss_batch *b, int max_rows) {
     const size_t bytes = (size_t)moss_x_words(max_rows > MOSS_LONG_ROWS ? max_rows : MOSS_LONG_ROWS) * sizeof(*b->shadow);
     if (!b->shadow) b->shadow = ralloc(bytes);
     if (!b->input) b->input = malloc(bytes);
     return b->shadow && b->input;
+}
+
+static void start_row_trial(core_t *s, int audit, int cached_mode) {
+    moss_batch *b = &s->v81;
+    b->checked = b->stage = b->vtcm_kb = 0;
+    b->ref_us = b->single_us = b->plain_us = b->tuned_us = b->pipe_us = b->crew_us = b->dma_us = b->fast_us = 0;
+    b->limit = s->coverage;
+    b->audit_left = audit ? 3 : 0;
+    b->preferred = moss_preferred_mode(b, audit);
+    const int warm = moss_cached_mode(b, cached_mode, audit);
+    if (!b->limit) {
+        b->mode = V81_STOCK;
+    } else if (warm) {
+        b->mode = warm;
+        b->checked = MOSS_LAYERS;
+        b->vtcm_kb = 8192;
+        free_trial(b);
+    } else if (!ensure_trial_buffers(b, s->max_rows)) {
+        stock_only(b, V81_ALLOC);
+    } else {
+        b->mode = V81_CHECK;
+    }
 }
 
 static void switch_rows(core_t *s, k2_t *e, int rows, int audit, int cached_mode) {
@@ -141,23 +157,7 @@ static void switch_rows(core_t *s, k2_t *e, int rows, int audit, int cached_mode
             stock_only(b, V81_ALLOC);
         }
     } else {
-        b->checked = b->stage = b->vtcm_kb = 0;
-        b->ref_us = b->single_us = b->plain_us = b->tuned_us = b->pipe_us = b->crew_us = b->dma_us = b->fast_us = 0;
-        b->limit = s->coverage;
-        b->audit_left = audit ? 3 : 0;
-        const int warm = valid_cached_mode(b, cached_mode, audit);
-        if (!b->limit) {
-            b->mode = V81_STOCK;
-        } else if (warm) {
-            b->mode = warm;
-            b->checked = MOSS_LAYERS;
-            b->vtcm_kb = 8192;
-            free_trial(b);
-        } else if (!ensure_trial_buffers(b, s->max_rows)) {
-            stock_only(b, V81_ALLOC);
-        } else {
-            b->mode = V81_CHECK;
-        }
+        start_row_trial(s, audit, cached_mode);
     }
 }
 
@@ -173,7 +173,7 @@ static void open_v81(core_t *s) {
     if (err || !h) { b->error = err ? err : V81_BAD_REPLY; return; }
     b->handle = h;
     b->params = ralloc(MOSS_GROUP * MOSS_P * sizeof(float));
-    if (!b->params || (!s->is_w4a8 && !ensure_trial_buffers(b, s->max_rows))) { stock_only(b, V81_ALLOC); return; }
+    if (!b->params) { stock_only(b, V81_ALLOC); return; }
     b->mode = s->is_w4a8 ? V81_CREW : V81_CHECK;
 }
 
@@ -184,6 +184,42 @@ static void reset_step(core_t *s) {
     memset(s->ops, 0, sizeof(s->ops));
     s->limit = moss_step_limit(&s->v81, s->coverage);
 }
+
+/* K2 already reads layer+1 and inspects res_ok[layer+2] for fadvise.
+ * During a six-layer RPC we can fill the other four independent resident
+ * buffers. Join before returning to K2, including on abort or DSP failure. */
+typedef struct {
+    k2_t *engine;
+    int first, end, done;
+} group_read_t;
+
+static void *read_next_group(void *arg) {
+    group_read_t *job = arg;
+    k2_t *e = job->engine;
+    for (int i = job->first; i < job->end; ++i) {
+        if (g_abort || __atomic_load_n(&job->done, __ATOMIC_ACQUIRE)) break;
+        if (e->res_ok[i]) continue;
+        char path[640];
+        snprintf(path, sizeof(path), "%s/weights_b%d.f16", e->wdir, i);
+        int fd = open(path, O_RDONLY);
+        if (fd < 0) break;
+        k2part_t part = { fd, (uint8_t *)e->res[i], 0, K2BYTES(e, i), 0 };
+        k2_part(&part);
+        close(fd);
+        if (part.err) break;  /* K2 retries an incomplete buffer normally. */
+        e->res_ok[i] = 1;
+    }
+    return NULL;
+}
+
+#ifdef MOSS_TRACE_GROUPS
+#include <zlib.h>
+// Diagnostic only. Read the same active FP16 tiles as moss_compare, including
+// padding within the last tile. Do not replay or replace a hot fused result.
+static unsigned trace_crc(const void *data, size_t bytes) {
+    return (unsigned)crc32(0, (const Bytef *)data, (uInt)bytes);
+}
+#endif
 
 static int measured_run(remote_handle64 h, const uint16_t *w, int nw, const uint16_t *in, int ni,
         const float *p, int np, uint16_t *scr, int ns, uint16_t *x, int nx, int rows,
@@ -207,12 +243,29 @@ static int measured_run(remote_handle64 h, const uint16_t *w, int nw, const uint
         if (!moss_reference(b) && !end) { memset(times, 0, nt * sizeof(*times)); return 0; }
     }
     const int batched = use && !moss_reference(b);
+#ifdef MOSS_TRACE_GROUPS
+    const size_t active_bytes = (size_t)moss_active_rows(ka, rows) * MOSS_WIDTH * sizeof(*x);
+    if (layer == (batched ? MOSS_GROUP - 1 : 0))
+        fprintf(stderr, "MOSS_INPUT rows=%d valid=%d x=%08x rope=%08x\n",
+                rows, ka, trace_crc(x, active_bytes), trace_crc(in, ni * sizeof(*in)));
+    const unsigned params_crc = use && end ?
+        trace_crc(b->params, MOSS_GROUP * MOSS_P * sizeof(*b->params)) : 0;
+#endif
     uint32_t result[MOSS_TIMES] = {0};
     b->group.times = result;
+    k2_t *e = (k2_t *)(intptr_t)s->engine;
+    group_read_t job = { e, layer + 3, layer + 1 + MOSS_GROUP, 0 };
+    pthread_t reader;
+    const int reading = batched && (s->is_w4a8 || e->fmt == 2) && job.end <= e->nres &&
+        !e->res_ok[job.first] && pthread_create(&reader, NULL, read_next_group, &job) == 0;
     int64_t start = micros();
     int err = batched ? moss_invoke(b->handle, &b->group) :
         kblock_k2run(h,w,nw,in,ni,p,np,scr,ns,x,nx,rows,ka,kb,ka2,kb2,flags,times,nt);
     int64_t elapsed = micros() - start;
+    if (reading) {
+        __atomic_store_n(&job.done, 1, __ATOMIC_RELEASE);
+        pthread_join(reader, NULL);
+    }
     if (g_abort) return -99;
     if (err) return err;
     if (batched) {
@@ -236,6 +289,10 @@ static int measured_run(remote_handle64 h, const uint16_t *w, int nw, const uint
             if (err) stock_only(b, err); // stock x was never overwritten
         }
     }
+#ifdef MOSS_TRACE_GROUPS
+    if (end) fprintf(stderr, "MOSS_GROUP group=%d fused=%d params=%08x x=%08x\n",
+                     layer / MOSS_GROUP, batched, params_crc, trace_crc(x, active_bytes));
+#endif
     __atomic_store_n(&s->completed, layer + 1, __ATOMIC_RELEASE);
     return 0;
 }
@@ -369,13 +426,12 @@ static int copy_or_link_file(const char *src_dir, const char *dst_dir, const cha
 
 /* W5A8 + sub-block rescaling quantizer (Plan A: block-64 uint8 scale, shift = 3, m_b in [1..68]).
  * Uses 6-thread dispatch (P0-4) and ARM64 NEON FWHT-32 + MSE search from moss_w5a8.h. */
-static void *quant_w4a8_part(void *a_) {
-    const i8c_t *A = (const i8c_t *)a_;
-    moss_w5_quant_range(A->s16, A->d8, A->n, A->K, A->g0, A->g1, NULL);
-    return NULL;
+static void *quant_w4a8_part(void *arg) {
+    const i8c_t *part = arg;
+    return moss_w5_quant_range(part->s16, part->d8, part->n, part->K, part->g0, part->g1, NULL) ? arg : NULL;
 }
 
-static void run_w5a8_mat(void *(*fn)(void *), i8c_t base) {
+static int run_w5a8_mat(i8c_t base) {
     const size_t ng = base.n / (size_t)base.K / 64;
     enum { NT = 6 };
     pthread_t th[NT];
@@ -385,11 +441,16 @@ static void run_w5a8_mat(void *(*fn)(void *), i8c_t base) {
         jb[t] = base;
         jb[t].g0 = ng * (size_t)t / NT;
         jb[t].g1 = ng * (size_t)(t + 1) / NT;
-        st[t] = t && ng >= NT && !pthread_create(&th[t], 0, fn, &jb[t]);
-        if (t && !st[t]) fn(&jb[t]);
+        st[t] = t && ng >= NT && !pthread_create(&th[t], NULL, quant_w4a8_part, &jb[t]);
     }
-    fn(&jb[0]);
-    for (int t = 1; t < NT; t++) if (st[t]) pthread_join(th[t], 0);
+    int failed = 0;
+    for (int t = 0; t < NT; ++t) {
+        void *result = NULL;
+        if (st[t]) pthread_join(th[t], &result);
+        else result = quant_w4a8_part(&jb[t]);
+        if (result) failed = 1;
+    }
+    return failed;
 }
 
 static int write_block_w4a8(const char *dir, const char *name, const __fp16 *w, const size_t *mats, const int *mk, int nm) {
@@ -402,17 +463,19 @@ static int write_block_w4a8(const char *dir, const char *name, const __fp16 *w, 
     if (!raw) return -3;
     size_t vo = 0, bo = 0;
     for (int m = 0; m < nm; m++) {
-        run_w5a8_mat(quant_w4a8_part, (i8c_t){ .s16 = w + vo, .d8 = raw + bo, .n = mats[m], .K = mk[m] });
+        if (run_w5a8_mat((i8c_t){ .s16 = w + vo, .d8 = raw + bo, .n = mats[m], .K = mk[m] })) {
+            free(raw);
+            return -3;
+        }
         vo += mats[m];
         bo += moss_w5_bytes(mats[m]);
     }
     FILE *f = fopen(p, "wb");
     if (!f) { free(raw); return -2; }
     int err = fwrite(raw, 1, bo, f) != bo;
-    fclose(f);
+    if (fclose(f) != 0) err = 1;
     free(raw);
-    if (err) return -2;
-    rename(p, q);
+    if (err || rename(p, q) != 0) return -2;
     return 0;
 }
 
@@ -531,7 +594,7 @@ JNIEXPORT jlong JNICALL CORE(createV81R3)(JNIEnv *env, jobject obj, jstring arch
     if (g_abort || !moss_rows(rows) || (*env)->GetArrayLength(env, info) < 6) return 0;
     core_t *s = calloc(1, sizeof(*s));
     if (!s) return 0;
-    // Reuse one V81 session for every supported MOSS shape through 2560 rows.
+    // Reuse one V81 session for supported MOSS shapes through MOSS_REUSE_ROWS.
     // Higher-resolution requests keep their exact allocation to cap host and DSP VA use.
     const int alloc_rows = fusion ? moss_reuse_rows(rows) : rows;
     s->max_rows = alloc_rows;
@@ -578,21 +641,7 @@ JNIEXPORT jlong JNICALL CORE(createV81R3)(JNIEnv *env, jobject obj, jstring arch
     // Both rank-128 LoRA and baked no-LoRA Q4 models get the persistent 7+1 crew.
     s->v81.has_fast = allowFast && e->lr == 128 && e->lora && s->coverage == MOSS_LAYERS;
     s->v81.extended = s->coverage == MOSS_LAYERS && ((e->lr == 128 && e->lora) || (!e->lora && e->lr == 0));
-    if (s->v81.mode == V81_CHECK) {
-        const int warm = valid_cached_mode(&s->v81, (int)cachedMode, audit ? 1 : 0);
-        if (audit) {
-            s->v81.audit_left = 3;
-        } else if (warm) {
-            s->v81.mode = warm;
-            s->v81.checked = MOSS_LAYERS;
-            s->v81.vtcm_kb = 8192;
-            free_trial(&s->v81);
-        } else if (s->v81.has_fast) {
-            s->v81.preferred = V81_FAST;
-        } else if (s->v81.extended) {
-            s->v81.preferred = V81_CREW;
-        }
-    }
+    if (s->v81.mode == V81_CHECK) start_row_trial(s, audit, (int)cachedMode);
     save_row_state(s);
     if (g_abort) goto fail;
     jint values[] = {e->nres, e->lr, s->mapped, s->map_error, s->v81.mode, s->v81.error};
@@ -630,10 +679,111 @@ JNIEXPORT jint JNICALL CORE(linear)(JNIEnv *env, jobject obj, jlong h, jlong off
         (*env)->GetArrayLength(env,x) != m*k || (*env)->GetArrayLength(env,out) != m*n) return -1;
     return Java_dev_kroma_open_Engine_nK2Linear(env, NULL, s->engine,s->aux,off,n,k,x,m,out);
 }
+
+// The first projection uses nK2Linear to pack the weights and size its RPC
+// buffers. Subsequent 512x512 projections can use the same buffers directly.
+enum { VIDEO_ROWS = 32 * 32, VIDEO_CHANNELS = 128, VIDEO_TOKENS = VIDEO_ROWS * VIDEO_CHANNELS };
+static const uint16_t *video_weights(core_t *s, jlong off, int n, int k) {
+    if (!s || !s->engine || !s->aux || s->is_w4a8 || g_abort) return NULL;
+    const k2_t *e = (const k2_t *)(intptr_t)s->engine;
+    const maux_t *aux = (const maux_t *)(intptr_t)s->aux;
+    if (e->fmt != 2 || !g_klx || !g_kly || g_klxn < (size_t)VIDEO_ROWS * k ||
+        g_klyn < (size_t)VIDEO_ROWS * n) return NULL;
+    for (int i = 0; i < g_klwn; ++i) {
+        const klw_t *w = &g_klw[i];
+        if (w->map == aux->map && w->woff == off && w->N == n && w->K == k) return w->w;
+    }
+    return NULL;
+}
+
+static int video_project(core_t *s, const uint16_t *w, int n, int k) {
+    const k2_t *e = (const k2_t *)(intptr_t)s->engine;
+    return kblock_lin(e->h, w, n * k, g_klx, VIDEO_ROWS * k, e->scr, 0,
+                      g_kly, VIDEO_ROWS * n, VIDEO_ROWS, k, n, 0);
+}
+
+JNIEXPORT jboolean JNICALL CORE(videoInput)(JNIEnv *env, jobject obj, jlong h, jlong off, jobject seq,
+        jfloatArray tokens, jfloatArray bias, jfloatArray text, jint count) {
+    core_t *s = (core_t *)(intptr_t)h;
+    const uint16_t *w = video_weights(s, off, MOSS_D, VIDEO_CHANNELS);
+    if (!w || !seq || !tokens || !text || count < 0 || count > MOSS_MAX_ROWS - VIDEO_ROWS ||
+        (*env)->GetArrayLength(env, tokens) != VIDEO_TOKENS || (*env)->GetArrayLength(env, text) < count * MOSS_D ||
+        (bias && (*env)->GetArrayLength(env, bias) != MOSS_D)) return JNI_FALSE;
+    const jlong capacity = (*env)->GetDirectBufferCapacity(env, seq);
+    float *data = (*env)->GetDirectBufferAddress(env, seq);
+    const int used = (VIDEO_ROWS + count) * MOSS_D;
+    if (!data || capacity < used || capacity > MOSS_MAX_ROWS * MOSS_D) return JNI_FALSE;
+    (*env)->GetFloatArrayRegion(env, tokens, 0, VIDEO_TOKENS, data);
+    to_act(data, VIDEO_ROWS, VIDEO_CHANNELS, VIDEO_CHANNELS, VIDEO_CHANNELS, (__fp16 *)g_klx);
+    if (video_project(s, w, MOSS_D, VIDEO_CHANNELS)) return JNI_FALSE;
+    from_act((const __fp16 *)g_kly, VIDEO_ROWS, MOSS_D, data);
+    float b[MOSS_D];
+    if (bias) (*env)->GetFloatArrayRegion(env, bias, 0, MOSS_D, b);
+    if (!moss_bias(data, VIDEO_ROWS, bias ? b : NULL)) return JNI_FALSE;
+    if (count) (*env)->GetFloatArrayRegion(env, text, 0, count * MOSS_D, data + VIDEO_ROWS * MOSS_D);
+    memset(data + used, 0, (size_t)(capacity - used) * sizeof(float));
+    return JNI_TRUE;
+}
+
+typedef struct {
+    const float *seq, *norm, *mod;
+    int first, end;
+} video_head_job;
+
+static void *video_head_part(void *arg) {
+    const video_head_job *job = arg;
+    // Work on two rows at a time. The sequence stays intact for fallback,
+    // and each pair goes directly to its final position in a 32-row HMX tile.
+    float pair[2 * MOSS_D];
+    act_job_t pack = { .fs = pair, .K = MOSS_D, .ld = MOSS_D, .kvalid = MOSS_D, .scale = 1.f, .t1 = 2 };
+    for (int r = job->first; r < job->end; r += 2) {
+        memcpy(pair, job->seq + r * MOSS_D, sizeof(pair));
+        moss_head(pair, 2, job->norm, job->mod);
+        pack.hd = (__fp16 *)g_klx + (r / 32) * 32 * MOSS_D + (r % 32) * 32;
+        to_act_job(&pack);
+    }
+    return NULL;
+}
+
+JNIEXPORT jboolean JNICALL CORE(videoHead)(JNIEnv *env, jobject obj, jlong h, jlong off, jobject seq,
+        jfloatArray norm, jfloatArray mod, jfloatArray tokens) {
+    core_t *s = (core_t *)(intptr_t)h;
+    const uint16_t *w = video_weights(s, off, VIDEO_CHANNELS, MOSS_D);
+    if (!w || !seq || !tokens || !norm || !mod || (*env)->GetArrayLength(env, tokens) != VIDEO_TOKENS ||
+        (*env)->GetArrayLength(env, norm) != MOSS_D || (*env)->GetArrayLength(env, mod) != 2 * MOSS_D ||
+        (*env)->GetDirectBufferCapacity(env, seq) < VIDEO_ROWS * MOSS_D) return JNI_FALSE;
+    float *data = (*env)->GetDirectBufferAddress(env, seq);
+    if (!data) return JNI_FALSE;
+    float weight[MOSS_D], modulation[2 * MOSS_D];
+    (*env)->GetFloatArrayRegion(env, norm, 0, MOSS_D, weight);
+    (*env)->GetFloatArrayRegion(env, mod, 0, 2 * MOSS_D, modulation);
+    pthread_t threads[ACT_T];
+    video_head_job jobs[ACT_T];
+    int started[ACT_T];
+    for (int i = 0; i < ACT_T; ++i) {
+        jobs[i] = (video_head_job){data, weight, modulation, i * VIDEO_ROWS / ACT_T, (i + 1) * VIDEO_ROWS / ACT_T};
+        started[i] = i && !pthread_create(&threads[i], NULL, video_head_part, &jobs[i]);
+        if (i && !started[i]) video_head_part(&jobs[i]);
+    }
+    video_head_part(&jobs[0]);
+    for (int i = 1; i < ACT_T; ++i) if (started[i]) pthread_join(threads[i], NULL);
+    if (video_project(s, w, VIDEO_CHANNELS, MOSS_D) || !moss_finite(g_kly, VIDEO_TOKENS)) return JNI_FALSE;
+    from_act((const __fp16 *)g_kly, VIDEO_ROWS, VIDEO_CHANNELS, data);
+    (*env)->SetFloatArrayRegion(env, tokens, 0, VIDEO_TOKENS, data);
+    return JNI_TRUE;
+}
+
 JNIEXPORT void JNICALL CORE(unmap)(JNIEnv *env, jobject obj, jlong h, jboolean partial, jint pixels) {
     (void)env; (void)obj;
     core_t *s = (core_t *)(intptr_t)h;
     if (!s) return;
+    // The fused 512 decoder needs ~273 MiB of IO and ~54 MiB of weights.
+    // A fully mapped standalone Q4 fits alongside it in the 3000 MiB window.
+    // Resident.auxiliary forces a full unmap before retrying a failed decode.
+    if (!partial) s->vae_unmap_required = 1;
+    if (partial && !s->vae_unmap_required && s->v81.handle && s->mapped == MOSS_LAYERS &&
+        s->bytes == 2u * MOSS_Q4_WORDS && s->max_rows == MOSS_REUSE_ROWS && pixels == 512 * 512)
+        return;
     int keep = 0;
     if (partial && s->bytes > 0) {
         /* Adaptive DSP VA budget for VAE decode: ~360 MiB fixed + 1152 B/pixel (IO + DSP scratch).

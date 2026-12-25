@@ -45,6 +45,8 @@ def roundtrip(p):
     rows = [('START', 0, p.start), ('CONFIG', 1, p.events['CONFIG']),
             ('TEXT', 2, p.events['TEXT']), ('REFINE', 3, p.events['REFINE'])]
     rows.extend(('STEP', 4+i, [10, 1400, 8] + s) for i, s in enumerate(p.steps))
+    if 'BACKBONE' in p.events:
+        rows.append(('BACKBONE', 8, p.events['BACKBONE']))
     rows += [('DIT', 9, p.events['DIT']), ('DONE', 10, p.events['DONE'])]
     raw = '\n'.join(','.join(map(str, (e,t,*v))) for e,t,v in rows)
     return next(bench.pictures(bench.numbers(raw)))
@@ -58,6 +60,22 @@ def r3(mode=5, paired=False):
 
 
 class TestBench(unittest.TestCase):
+    def test_standalone_q4_is_measured_separately_from_adapter_runs(self):
+        standalone = r3(5)
+        standalone.start[7] = 0
+        self.assertIsNone(roundtrip(standalone).hot_mode())
+        standalone.events['BACKBONE'] = [4]
+        standalone.start[2] = 8
+        self.assertEqual(5, roundtrip(standalone).hot_mode())
+        adapter = r3(0)
+        adapter.start[2] = 8
+        adapter.events['BACKBONE'] = [4]
+        report = output([roundtrip(p) for p in (standalone, standalone, adapter, adapter)])
+        self.assertIn('qte=Q8 backbone=Q4', report)
+        self.assertNotIn('hot DiT median', report)
+        standalone.events['BACKBONE'] = [5]
+        self.assertIsNone(roundtrip(standalone).hot_mode())
+
     def test_long_sequences_have_independent_audits_and_timings(self):
         audit, hot, short = r3(5, paired=True), r3(5), r3(5)
         for p in (audit, hot):
@@ -147,6 +165,14 @@ class TestBench(unittest.TestCase):
     def test_rejects_non_numeric_and_unexpected_fields(self):
         raw = 'OTHER,1,2\nERROR,1,2,3\nTEXT,0,abc,1\nERROR,1,-99\nDIT,2,9999999999999999999999\n'
         self.assertEqual([('ERROR', 1, [-99])], list(bench.numbers(raw)))
+
+    def test_qte_encode_layout_includes_prefix_cache_metrics_and_w5a8(self):
+        values = [5, 0, 12, 8000, 23000, 42000, 31000, 19000, 21000, 160000, 28, 12000000, 30, 1, 18, 24]
+        rows = list(bench.numbers('ENCODE,100,' + ','.join(map(str, values))))
+        self.assertEqual([('ENCODE', 100, values)], rows)
+        p = sample()
+        p.start[2] = 5
+        self.assertEqual(0, p.hot_mode())
 
     def test_only_verified_batches_admitted(self):
         for mode in (0, 2, 3):

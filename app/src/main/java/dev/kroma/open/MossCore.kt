@@ -9,6 +9,9 @@ import java.nio.FloatBuffer
 internal object MossCore {
     const val MIN_AVAILABLE_MB = 5200L
     const val MIN_AVAILABLE_MB_I8 = 6800L
+    // 42 standalone Q4 blocks occupy 2551.5 MiB. Allow another 1800 MiB
+    // for activations, decoding and Android at the 1280-row allocation.
+    private const val MIN_Q4_512_MB = 4352L
     const val MAX_V81_ROWS = 1280
     const val MIN_V81_ROWS = 256
     const val MAX_FULL_RES_ROWS = 4608
@@ -37,24 +40,36 @@ internal object MossCore {
         cachePrefs?.edit()?.clear()?.apply()
     }
 
-    internal fun cacheKey(dir: File?, set: File?, rows: Int): String? {
-        if (dir == null || BuildConfig.MOSS_BENCH) return null
-        val loraTag = set?.let { runCatching { LoraSet.tag(it) }.getOrNull() } ?: "nolora"
-        val raw = "$V81_ABI_TAG|${BuildConfig.VERSION_CODE}|$apkStamp|${revision(dir)}|$loraTag|$rows"
-        return "m_" + raw.hashCode().toUInt().toString(16) + "_" + raw.length
+    // Resident.open checks model and adapter revisions on checkout. A running
+    // session always owns that same snapshot, even if .set.txt is rewritten.
+    internal class Calibration(dir: File, set: File?) {
+        private val prefix = buildString {
+            append(V81_ABI_TAG).append('|').append(BuildConfig.VERSION_CODE).append('|').append(apkStamp)
+            append('|').append(revision(dir)).append('|')
+            if (set == null) append("nolora") else {
+                append(LoraSet.tag(set)).append('|').append(allowV81Fast)
+                for (adapter in LoraSet.dirs(set)) append('|').append(revision(adapter))
+            }
+            append('|')
+        }
+        private val keys = HashMap<Int, String>()
+        fun key(rows: Int) = keys.getOrPut(rows) {
+            val raw = prefix + rows
+            "m_" + raw.hashCode().toUInt().toString(16) + "_" + raw.length
+        }
     }
 
     private fun readCachedMode(key: String?): Int {
         if (key == null || BuildConfig.MOSS_BENCH || !allowV81Cache) return 0
         val v = cachePrefs?.getInt(key, 0) ?: 0
         if (v == 7 && !allowV81Fast) return 0
-        return if (v == 5 || v == 7) v else 0
+        return if (v in 2..7) v else 0
     }
 
     private fun writeCachedMode(key: String?, mode: Int) {
         if (key == null || BuildConfig.MOSS_BENCH || !allowV81Cache) return
         val prefs = cachePrefs ?: return
-        if (mode == 5 || mode == 7) prefs.edit().putInt(key, mode).apply()
+        if (mode in 2..7) prefs.edit().putInt(key, mode).apply()
         else prefs.edit().remove(key).apply()
     }
 
@@ -73,7 +88,6 @@ internal object MossCore {
         rows != 1152 -> "k2"
         else -> "moss-core"
     }
-    @Volatile var lastRun = 0
     fun availableMb() = runCatching {
         File("/proc/meminfo").useLines { lines ->
             lines.first { it.startsWith("MemAvailable:") }.filter { it.isDigit() }.toLong() / 1024
@@ -82,6 +96,23 @@ internal object MossCore {
     private const val WEIGHT_BYTES = 63700992L // (4*3072² + 3*3072*8192) * 9/16
     private const val WEIGHT_BYTES_W5A8 = 74317824L // (4*3072² + 3*3072*8192) * 21/32
     private const val WEIGHT_BYTES_I8 = 120324096L // (4*3072² + 3*3072*8192) * 17/16
+    internal fun minimumAvailableMb(blockBytes: Long, rows: Int, hasAdapter: Boolean, fusion: Boolean): Long = when {
+        blockBytes == WEIGHT_BYTES_I8 -> MIN_AVAILABLE_MB_I8
+        fusion && blockBytes == WEIGHT_BYTES && !hasAdapter && (rows == 1152 || rows == 1280) -> MIN_Q4_512_MB
+        else -> MIN_AVAILABLE_MB
+    }
+
+    internal fun drawingAvailableMb(available: Long, minimum: Long): Long {
+        if (available !in 1 until minimum) return available
+        MossQte.reclaimForDrawing(minimum - available)
+        val afterReclaim = availableMb()
+        if (afterReclaim !in 1 until minimum) return afterReclaim
+        MossQte.trimResident()
+        val afterTrim = availableMb()
+        if (minimum == MIN_Q4_512_MB && afterTrim in 1 until minimum &&
+            MossQte.releaseIdleBuffers(minimum - afterTrim)) return availableMb()
+        return afterTrim
+    }
     private var loaded = false
     private var stopping = false
     @Synchronized fun abort(on: Boolean) {
@@ -115,8 +146,8 @@ internal object MossCore {
     }
 
     /** Private v81 VAE decoder (persistent 7+1 crew + OPT_HMXG + reusable 512x512 scratch). */
-    fun vdec(dir: File, z: FloatArray, H: Int, W: Int, times: IntArray = IntArray(32), qwen: Boolean = false): IntArray? {
-        if (!allowV81Vae || lastRun != 1 || Chip.detect()?.arch != "v81" || !File(dir, "vdec.w").isFile) return null
+    fun vdec(dir: File, z: FloatArray, H: Int, W: Int, decoderEligible: Boolean, times: IntArray = IntArray(32), qwen: Boolean = false): IntArray? {
+        if (!allowV81Vae || !decoderEligible || Chip.detect()?.arch != "v81" || !File(dir, "vdec.w").isFile) return null
         return try {
             load()
             vdecPowerNative(if (ecoPower) 1 else 0)
@@ -132,8 +163,8 @@ internal object MossCore {
 
     /** Fused private v81 VAE decoder: single-pass BN + 2x2 unpatchify + HMX layout directly in C. */
     fun vdecLatent(dir: File, x0: FloatArray, mean: FloatArray, std: FloatArray, gh: Int, gw: Int,
-                   times: IntArray = IntArray(32)): IntArray? {
-        if (!allowV81Vae || lastRun != 1 || Chip.detect()?.arch != "v81" || !File(dir, "vdec.w").isFile) return null
+                   decoderEligible: Boolean, times: IntArray = IntArray(32)): IntArray? {
+        if (!allowV81Vae || !decoderEligible || Chip.detect()?.arch != "v81" || !File(dir, "vdec.w").isFile) return null
         return try {
             load()
             vdecPowerNative(if (ecoPower) 1 else 0)
@@ -148,7 +179,7 @@ internal object MossCore {
     }
 
     // Supports MOSS Q4 (optional single plain adapter), baked no-LoRA W8A8 INT8 (i8), and v81 W5A8.
-    fun supported(dir: File, set: File?, rows: Int, availableMb: Long, keep: Int, fusion: Boolean = true): Boolean {
+    private fun supportedLayout(dir: File, set: File?, rows: Int, keep: Int, fusion: Boolean): Boolean {
         if (!supportedRows(rows) || dir.absolutePath.length > 400) return false
         if (!File(dir, "moss.txt").isFile || File(dir, "klein.txt").exists() || File(dir, "kdebug").exists()) return false
         val fmtFile = File(dir, "format.txt")
@@ -159,11 +190,11 @@ internal object MossCore {
         if (w4Marker.isFile && !isW5a8) return false
         val isI8 = fmt == "i8" && !isW5a8
         if (isW5a8) {
-            if (!fusion || fmt != "q4" || set != null || availableMb < MIN_AVAILABLE_MB || keep < 40) return false
+            if (!fusion || fmt != "q4" || set != null || keep < 40) return false
         } else if (isI8) {
-            if (set != null || availableMb < MIN_AVAILABLE_MB_I8 || keep < 20) return false
+            if (set != null || keep < 20) return false
         } else {
-            if (fmt != "q4" || availableMb < MIN_AVAILABLE_MB || keep < 40) return false
+            if (fmt != "q4" || keep < 40) return false
         }
         val expectedWeight = when {
             isW5a8 -> WEIGHT_BYTES_W5A8
@@ -179,11 +210,20 @@ internal object MossCore {
         return plainAdapter(adapter)
     }
 
-    /** Bake MOSS LoRAs into a cached standalone copy (targetFmt: 2=Q4 engine_lora, 3=i8 engine_i8, 4=W5A8 engine_w4a8). */
-    fun bake(base: File, set: File?, targetFmt: Int, log: (String) -> Unit): File? {
-        if (targetFmt !in 2..4) return null
-        if (!File(base, "moss.txt").isFile || !File(base, "weights_b0.f16").isFile) return null
-        if (targetFmt == 2 && set == null) return base
+    // A standalone W5 model has no Q4 fallback. A missing marker must never
+    // turn its longer packed blocks into input for the Q4 decoder or baker.
+    fun packedW5(dir: File) = File(dir, "w4a8.txt").exists() ||
+        (File(dir, "moss.txt").isFile && File(dir, "weights_b0.f16").length() == WEIGHT_BYTES_W5A8)
+
+    private class BakeTarget(val dir: File, val tag: String, val blockBytes: Long, val format: Int) {
+        fun matches(): Boolean = runCatching {
+            File(dir, "tag.txt").readText() == tag && File(dir, "format.txt").isFile &&
+                (format != 4 || File(dir, "w4a8.txt").readText().trim() == "w5a8") &&
+                File(dir, "weights_b0.f16").length() == blockBytes && File(dir, "weights_b41.f16").length() == blockBytes
+        }.getOrDefault(false)
+    }
+
+    private fun bakeTarget(base: File, set: File?, targetFmt: Int): BakeTarget {
         val outName = when (targetFmt) {
             4 -> "engine_w4a8"
             3 -> "engine_i8"
@@ -199,16 +239,26 @@ internal object MossCore {
             3 -> WEIGHT_BYTES_I8
             else -> WEIGHT_BYTES
         }
-        val markerOk = targetFmt != 4 || runCatching { File(out, "w4a8.txt").readText().trim() }.getOrNull() == "w5a8"
-        if (markerOk &&
-            runCatching { File(out, "tag.txt").readText() }.getOrNull() == tag &&
-            File(out, "format.txt").isFile &&
-            File(out, "weights_b41.f16").length() == expectedWeight) {
+        return BakeTarget(out, tag, expectedWeight, targetFmt)
+    }
+
+    fun cachedBake(base: File, set: File?, targetFmt: Int): File? =
+        bakeTarget(base, set, targetFmt).takeIf { it.matches() }?.dir
+
+    /** Bake MOSS LoRAs into a cached standalone copy (targetFmt: 2=Q4 engine_lora, 3=i8 engine_i8, 4=W5A8 engine_w4a8). */
+    fun bake(base: File, set: File?, targetFmt: Int, log: (String) -> Unit): File? {
+        if (targetFmt !in 2..4 || packedW5(base)) return null
+        if (!File(base, "moss.txt").isFile || !File(base, "weights_b0.f16").isFile) return null
+        if (targetFmt == 2 && set == null) return base
+        val target = bakeTarget(base, set, targetFmt)
+        val out = target.dir
+        val outName = out.name
+        if (target.matches()) {
             log("moss bake: reused cached $outName")
             return out
         }
         return try {
-            val need = expectedWeight * 42L + Custom.SPARE
+            val need = target.blockBytes * 42L + Custom.SPARE
             val existing = out.takeIf { it.isDirectory }?.listFiles()?.sumOf { it.length() } ?: 0L
             val free = android.os.StatFs(base.absolutePath).availableBytes + existing
             if (free < need) {
@@ -228,7 +278,7 @@ internal object MossCore {
                 log("moss bake: failed ($used), using unbaked")
                 return null
             }
-            File(out, "tag.txt").writeText(tag)
+            File(out, "tag.txt").writeText(target.tag)
             val label = when (targetFmt) { 4 -> "W5A8"; 3 -> "INT8 (i8)"; else -> "Q4" }
             log("moss bake: ready ($label, $used matrices, ${(System.currentTimeMillis() - t0) / 1000.0}s)")
             out
@@ -262,61 +312,64 @@ internal object MossCore {
         }
     }
 
-    fun open(dir: File, set: File?, rows: Int, avail: Long, keep: Int, fusion: Boolean, log: (String) -> Unit): Engine.K2? {
+    // Keep the admission decision on the checked-out engine, including on a resident cache hit.
+    class OpenResult(val session: Session? = null, val q4MemoryFallback: Boolean = false)
+
+    fun open(dir: File, set: File?, rows: Int, liveAvail: Long, keep: Int, fusion: Boolean, log: (String) -> Unit): OpenResult {
         try {
-            // Only free host-RAM QTE layer copies when free memory is below the backbone budget.
-            if (availableMb() in 1 until MIN_AVAILABLE_MB) MossQte.trimResident()
-            val liveAvail = availableMb().takeIf { it > 0 } ?: avail
-            if (!supported(dir, set, rows, liveAvail, keep, fusion)) {
+            val minimum = minimumAvailableMb(File(dir, "weights_b0.f16").length(), rows, set != null, fusion)
+            val valid = supportedLayout(dir, set, rows, keep, fusion)
+            if (!valid || liveAvail < minimum) {
                 MossPerf.record(MossPerf.Event.CORE, 0, 0, 0, 0, 0, -708, liveAvail, keep.toLong())
                 val reason = when {
-                    liveAvail < MIN_AVAILABLE_MB -> "memory"
-                    keep < 40 -> "slots"
+                    valid -> "memory"
+                    keep < (if (minimum == MIN_AVAILABLE_MB_I8) 20 else 40) -> "slots"
                     else -> "layout or adapter"
                 }
                 log("moss core: stock ($reason: rows=$rows, keep=$keep, available=$liveAvail)")
-                lastRun = -1
-                return null
+                // The 512 decoder has its own buffers. A RAM fallback for the
+                // 42 drawing layers can still use the same pixel conversion.
+                return OpenResult(q4MemoryFallback = valid && minimum == MIN_Q4_512_MB && liveAvail in 1 until minimum)
             }
             load()
             // Reclaim QTE's ~286 MiB static DSP VA mapping before mapping 42 DiT layers (host RAM cache stays intact).
             MossQte.unmapDspBuffers()
             val info = IntArray(6)
-            val cached = if (fusion) readCachedMode(cacheKey(dir, set, rows)) else 0
+            val w5 = File(dir, "w4a8.txt").isFile
+            val calibration = if (fusion && !w5 && !BuildConfig.MOSS_BENCH && allowV81Cache) Calibration(dir, set) else null
+            val cached = readCachedMode(calibration?.key(rows))
             val h = createV81R3("v81", dir.absolutePath, "", set?.absolutePath.orEmpty(),
                 File(dir,"moss_aux.f16").absolutePath, rows, fusion, BuildConfig.MOSS_BENCH, allowV81Fast, cached, info)
             if (h == 0L) info[5] = -709
             MossPerf.record(MossPerf.Event.CORE, *info.map { it.toLong() }.toLongArray(), liveAvail, keep.toLong())
             if (h != 0L) {
                 val engineLabel = when {
-                    File(dir, "w4a8.txt").isFile -> "W5A8"
+                    w5 -> "W5A8"
                     runCatching { File(dir, "format.txt").readText().trim() }.getOrNull() == "i8" -> "INT8"
                     else -> "Q4"
                 }
-                val session = Session(h, dir, set, engineLabel)
+                val session = Session(h, calibration, engineLabel, rows)
                 try {
                     liveSession = session
                     session.setEcoPower(ecoPower)
-                    lastRun = 1
                     log("moss core: resident=${info[0]} slots=${info[1]} mapped=${info[2]} map_status=${info[3]}")
                     if (fusion) log("moss v81: mode=${info[4]} status=${info[5]} cached=$cached")
-                    return Engine.K2(0L, session)
+                    return OpenResult(session)
                 } catch (t: Throwable) { session.close(); throw t }
             }
             synchronized(this) { if (stopping) throw InterruptedException() }
         } catch (_: LinkageError) { log("moss core: library unavailable") }
         catch (_: SecurityException) { log("moss core: cannot access files") }
         catch (_: java.io.IOException) { log("moss core: metadata unavailable") }
-        lastRun = -1
         log("moss core: stock fallback")
-        return null
+        return OpenResult()
     }
 
     class Session(
         private var h: Long,
-        private val dir: File? = null,
-        private val set: File? = null,
-        val engineLabel: String = "Q4"
+        private val calibration: Calibration? = null,
+        val engineLabel: String = "Q4",
+        private var activeRows: Int = 0
     ) : AutoCloseable {
         val stats = LongArray(36)
         @Synchronized fun setEcoPower(on: Boolean) {
@@ -325,11 +378,16 @@ internal object MossCore {
         @Synchronized fun idleDsp() { if (h != 0L) runCatching { powerIdleNative(h) } }
         fun linear(off: Long, n: Int, k: Int, x: FloatArray, m: Int, out: FloatArray) =
             linear(h, off, n, k, x, m, out)
+        fun packVideo(off: Long, seq: FloatBuffer, tokens: FloatArray, bias: FloatArray?, text: FloatArray, count: Int) =
+            try { videoInput(h, off, seq, tokens, bias, text, count) } catch (_: UnsatisfiedLinkError) { false }
+        fun projectHead(off: Long, seq: FloatBuffer, norm: FloatArray, mod: FloatArray, tokens: FloatArray) =
+            try { videoHead(h, off, seq, norm, mod, tokens) } catch (_: UnsatisfiedLinkError) { false }
         fun run(seq: FloatBuffer, tv: FloatBuffer, cos: FloatBuffer, sin: FloatBuffer, valid: Int, rows: Int): Int {
             MossQte.unmapDspBuffers()
-            val key = cacheKey(dir, set, rows)
-            val cached = readCachedMode(key)
+            val key = calibration?.key(rows)
+            val cached = if (rows == activeRows) 0 else readCachedMode(key)
             val err = step(h, seq, tv, cos, sin, valid, rows, BuildConfig.MOSS_BENCH, cached, stats)
+            activeRows = rows
             if (err == 0 && !BuildConfig.MOSS_BENCH) {
                 val started = stats[7].toInt()
                 val after = stats[8].toInt()
@@ -338,7 +396,7 @@ internal object MossCore {
                 val replay = stats[12]
                 if (replay != 0L || status != 0L) {
                     writeCachedMode(key, 0)
-                } else if (started == 1 && (after == 5 || after == 7) && verified == 42L) {
+                } else if (started == 1 && after in 2..7 && verified == 42L) {
                     writeCachedMode(key, after)
                 }
             } else if (err != 0 && err != -99) {
@@ -374,6 +432,10 @@ internal object MossCore {
     private external fun cancel(on: Boolean)
     private external fun progress(h: Long): Int
     private external fun linear(h: Long, off: Long, n: Int, k: Int, x: FloatArray, m: Int, out: FloatArray): Int
+    private external fun videoInput(h: Long, off: Long, seq: FloatBuffer, tokens: FloatArray, bias: FloatArray?,
+                                    text: FloatArray, count: Int): Boolean
+    private external fun videoHead(h: Long, off: Long, seq: FloatBuffer, norm: FloatArray, mod: FloatArray,
+                                   tokens: FloatArray): Boolean
     private external fun unmap(h: Long, partial: Boolean, pixels: Int)
     private external fun step(h: Long, seq: FloatBuffer, tv: FloatBuffer, cos: FloatBuffer, sin: FloatBuffer,
                               valid: Int, rows: Int, audit: Boolean, cachedMode: Int, stats: LongArray): Int

@@ -156,14 +156,23 @@ class DetailViewerTest {
 
     @Test fun timingSnapshotsDoNotLeakBetweenPictures() {
         SystemClock.sleep(10)
-        GenStats.start(host)
+        val power = org.robolectric.Shadows.shadowOf(host.applicationContext.getSystemService(android.os.PowerManager::class.java))
+        power.setCurrentThermalStatus(0)
+        GenStats.start(host, moss = true)
         val start = GenStats.now()
         GenStats.record("encode",start,107,start+1800)
         GenStats.record("dit",start,end=start+2500)
+        power.setCurrentThermalStatus(2)
         val first = GenStats.take(host)!!
+        assertEquals(0, first.getInt("thermal_start"))
+        assertEquals(2, first.getInt("thermal_end"))
+        GenStats.start(host, moss = true)
+        GenStats.stop()
+        assertNull(GenStats.take(host))
         GenStats.start(host)
         GenStats.record("vae",start,end=start+360)
         val next = GenStats.take(host)!!
+        assertFalse(next.has("thermal_start") || next.has("thermal_end") || next.has("available_start_mb"))
         assertEquals(107, first.getInt("tokens")); assertEquals(1800L,first.getLong("encode_ms"))
         assertEquals(360L,next.getLong("vae_ms")); assertFalse(next.has("tokens")); assertFalse(first.has("vae_ms"))
         assertNull(GenStats.take(host))

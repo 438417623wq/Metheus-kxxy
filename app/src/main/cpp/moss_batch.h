@@ -25,6 +25,22 @@ typedef struct {
     moss_call group;
 } moss_batch;
 
+// A cache hit applies only to this length. Keep the release trial policy
+// available for the next length, even when the first one starts warm.
+static inline int moss_cached_mode(const moss_batch *b, int mode, int audit) {
+    if (audit || !b->handle || b->limit != MOSS_LAYERS) return 0;
+    if (mode >= V81_BATCH && mode <= V81_PIPE) return mode;
+    if ((mode == V81_CREW || mode == V81_DMA) && b->extended) return mode;
+    if (mode == V81_FAST && b->has_fast) return mode;
+    return 0;
+}
+
+static inline int moss_preferred_mode(const moss_batch *b, int audit) {
+    if (audit || b->limit != MOSS_LAYERS) return 0;
+    if (b->has_fast) return V81_FAST;
+    return b->extended ? V81_CREW : 0;
+}
+
 static inline int moss_prefix(int mapped) {
     return mapped < 0 || mapped > MOSS_LAYERS ? 0 : mapped - mapped % MOSS_GROUP;
 }
@@ -181,6 +197,42 @@ static inline int moss_collect(moss_batch *b, int layer, const uint16_t *w, int 
     return 0;
 }
 
+#ifdef MOSS_TRACE_MISMATCH
+#include <stdio.h>
+#ifndef MOSS_DIFF_LOG
+#define MOSS_DIFF_LOG(...) fprintf(stderr, __VA_ARGS__)
+#endif
+// Only inspect the range that failed the real comparison. Distinguish padding
+// inside the last active tile from the image and prompt rows.
+typedef struct {
+    size_t first_row, first_col, changed, valid_changed;
+    double max_abs, relative_l2;
+} moss_diff;
+
+static moss_diff moss_measure_diff(const uint16_t *trial, const uint16_t *ref, size_t n, int valid) {
+    moss_diff d = {0};
+    double se = 0, sr = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const double r = moss_fp16_to_f32(ref[i]);
+        sr += r * r;
+        if (trial[i] == ref[i]) continue;
+        // Invert to_act_s: 32x32 tiles with each pair of rows interleaved.
+        const size_t row = i / (32 * MOSS_WIDTH) * 32 + (i % 1024) / 64 * 2 + (i & 1);
+        if (d.changed == 0) {
+            d.first_row = row;
+            d.first_col = (i / 1024 % (MOSS_WIDTH / 32)) * 32 + (i % 64) / 2;
+        }
+        ++d.changed;
+        if (row < (size_t)valid) ++d.valid_changed;
+        const double delta = fabs(moss_fp16_to_f32(trial[i]) - r);
+        if (delta > d.max_abs) d.max_abs = delta;
+        se += delta * delta;
+    }
+    d.relative_l2 = sqrt(se / (sr + 1e-6));
+    return d;
+}
+#endif
+
 // A failure here leaves the stock result in group.x untouched. The original
 // sequence stays available for replay after a failure in a later hot step.
 static int moss_compare(moss_batch *b, int variant, const volatile int *stop, int64_t (*now)(void)) {
@@ -214,10 +266,17 @@ static int moss_compare(moss_batch *b, int variant, const volatile int *stop, in
     if (!moss_finite(c.x, words)) return V81_NONFINITE;
     if (variant != V81_CHECK) elapsed += now() - scan;
     const size_t cmp_words = c.tune >= 3 ? (size_t)moss_active_rows(c.valid, c.rows) * MOSS_WIDTH : words;
-    if (variant == V81_FAST) {
-        if (!moss_close_fp16(c.x, b->group.x, cmp_words)) return V81_DIFFERENT;
-    } else {
-        if (memcmp(c.x, b->group.x, cmp_words * sizeof(*c.x))) return V81_DIFFERENT;
+    const int different = variant == V81_FAST ? !moss_close_fp16(c.x, b->group.x, cmp_words)
+        : memcmp(c.x, b->group.x, cmp_words * sizeof(*c.x)) != 0;
+    if (different) {
+#ifdef MOSS_TRACE_MISMATCH
+        const moss_diff d = moss_measure_diff(c.x, b->group.x, cmp_words, c.valid);
+        MOSS_DIFF_LOG("MOSS_DIFF group=%d mode=%d rows=%d valid=%d first_row=%zu first_col=%zu "
+                      "changed=%zu valid_changed=%zu max_abs=%.9g relative_l2=%.9g\n",
+                      (b->paired ? b->paired_layers : b->checked) / MOSS_GROUP, variant, c.rows, c.valid,
+                      d.first_row, d.first_col, d.changed, d.valid_changed, d.max_abs, d.relative_l2);
+#endif
+        return V81_DIFFERENT;
     }
     if (b->paired) b->paired_trial_us += elapsed;
     else if (variant == V81_CHECK) b->single_us += elapsed;

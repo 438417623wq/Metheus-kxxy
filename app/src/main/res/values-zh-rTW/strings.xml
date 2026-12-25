@@ -527,4 +527,26 @@
     <string name="details_encode">編碼</string>
     <string name="details_total">總時長</string>
     <string name="details_zoom">放大</string>
+    <string name="details_positive_prompt">正向提示詞</string>
+    <string name="details_negative_prompt">負向提示詞</string>
+    <string name="details_text_cache">文字結果快取</string>
+    <string name="details_cache_hit">命中</string>
+    <string name="details_cache_miss">未命中</string>
+    <string name="details_source_prewarm">預熱編碼</string>
+    <string name="details_source_batch">批次編碼</string>
+    <string name="details_source_direct">即時編碼</string>
+    <string name="details_source_session">處理程序內重用</string>
+    <string name="details_source_unknown">未知</string>
+    <string name="details_encoder">文字編碼器</string>
+    <string name="details_encoder_qte">QTE 加速</string>
+    <string name="details_encoder_engine">標準引擎</string>
+    <string name="details_encoder_fallback">引擎回退</string>
+    <string name="details_origin_encode">原始編碼 %1$s</string>
+    <string name="details_batch_size">%1$d 組提示詞</string>
+    <string name="details_prefix_batch">本次批次編碼未使用前綴快取。</string>
+    <string name="details_prefix_off">前綴快取已關閉</string>
+    <string name="details_prefix_hit">前綴快取命中 · 重用 %1$d 個 token</string>
+    <string name="details_prefix_saved">已儲存前綴 · %1$d 個 token</string>
+    <string name="details_prefix_miss">前綴快取已開啟 · 本次未命中</string>
+    <string name="details_qte_layers">常駐層 %1$d · 權重命中 %2$d 層 · 讀取 %3$.1f MiB · 等待 %4$.1f ms</string>
 </resources>

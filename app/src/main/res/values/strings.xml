@@ -534,7 +534,7 @@
     <string name="kxxy_moss_teacache_hint">Skip low-delta interior DiT steps on 6+ step schedules (e.g. Turbo 8-step) by reusing previous velocity; inactive on 4-step runs.</string>
     <string name="kxxy_moss_coarse_step">Coarse first step (768+)</string>
     <string name="kxxy_moss_coarse_step_hint">For 4+ steps without CFG, predict the first denoised estimate at the matching 704-tier size, then resume at the requested size. Off by default.</string>
-    <string name="kxxy_moss_core_hint">Experimental: reuse all 42 blocks. Requires model retention, SM8850, Q4 and 512×512. Warm up after switching.</string>
+    <string name="kxxy_moss_core_hint">Reuse all 42 blocks on SM8850 with model retention. For prepacked W5A8 models, enable v81 fusion and disable extra LoRAs.</string>
     <string name="kxxy_moss_preencode">Prompt pre-acceleration</string>
     <string name="kxxy_moss_preencode_hint">Prepare the prompt after you pause typing. Requires model retention and prompt cache.</string>
     <string name="kxxy_moss_turbo_ui">Turbo output</string>
@@ -590,4 +590,26 @@
     <string name="details_encode">Encoding</string>
     <string name="details_total">Total</string>
     <string name="details_zoom">Upscaling</string>
+    <string name="details_positive_prompt">Prompt</string>
+    <string name="details_negative_prompt">Negative prompt</string>
+    <string name="details_text_cache">text result cache</string>
+    <string name="details_cache_hit">hit</string>
+    <string name="details_cache_miss">miss</string>
+    <string name="details_source_prewarm">prewarm</string>
+    <string name="details_source_batch">batch encoding</string>
+    <string name="details_source_direct">on-demand encoding</string>
+    <string name="details_source_session">in-memory reuse</string>
+    <string name="details_source_unknown">unknown</string>
+    <string name="details_encoder">Text encoder</string>
+    <string name="details_encoder_qte">QTE accelerated</string>
+    <string name="details_encoder_engine">standard engine</string>
+    <string name="details_encoder_fallback">engine fallback</string>
+    <string name="details_origin_encode">origin encode %1$s</string>
+    <string name="details_batch_size">%1$d prompts</string>
+    <string name="details_prefix_batch">Prefix cache was not used for this batch.</string>
+    <string name="details_prefix_off">Prefix cache off</string>
+    <string name="details_prefix_hit">Prefix cache hit · %1$d tokens reused</string>
+    <string name="details_prefix_saved">Prefix cached · %1$d tokens saved</string>
+    <string name="details_prefix_miss">Prefix cache enabled · no hit</string>
+    <string name="details_qte_layers">Resident layers %1$d · weight hits %2$d · read %3$.1f MiB · wait %4$.1f ms</string>
 </resources>
